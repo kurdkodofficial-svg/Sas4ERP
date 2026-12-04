@@ -5,10 +5,11 @@ import { PORTAL_CONFIG } from './config';
 
 interface AccessGateProps {
   onUnlock: () => void;
+  onTrial: () => boolean;
   theme: 'light' | 'dark';
 }
 
-export const AccessGate: React.FC<AccessGateProps> = ({ onUnlock, theme }) => {
+export const AccessGate: React.FC<AccessGateProps> = ({ onUnlock, onTrial, theme }) => {
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [shake, setShake] = useState(0);
@@ -35,6 +36,17 @@ export const AccessGate: React.FC<AccessGateProps> = ({ onUnlock, theme }) => {
     } else {
       setError('The access code was not recognized. Contact your account manager.');
       setShake((s) => s + 1);
+    }
+  };
+
+  const [trialEnded, setTrialEnded] = useState(false);
+
+  const startTrial = () => {
+    if (onTrial()) {
+      setError(null);
+      onUnlock();
+    } else {
+      setTrialEnded(true);
     }
   };
 
@@ -105,6 +117,18 @@ export const AccessGate: React.FC<AccessGateProps> = ({ onUnlock, theme }) => {
             </motion.p>
           )}
 
+          {trialEnded && (
+            <motion.p
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="flex items-start gap-2 text-xs font-medium text-red-600 dark:text-red-400"
+              role="alert"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 mt-px" />
+              Your 14-day trial on this device has ended. Enter a valid access code to continue.
+            </motion.p>
+          )}
+
           <button
             type="submit"
             className="group w-full flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-blue-700 cursor-pointer"
@@ -113,6 +137,26 @@ export const AccessGate: React.FC<AccessGateProps> = ({ onUnlock, theme }) => {
             <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
           </button>
         </form>
+
+        <div className="mt-4 text-center">
+          <div className="flex items-center gap-3">
+            <span className={`h-px flex-1 ${theme === 'dark' ? 'bg-slate-700' : 'bg-slate-200'}`} />
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">or</span>
+            <span className={`h-px flex-1 ${theme === 'dark' ? 'bg-slate-700' : 'bg-slate-200'}`} />
+          </div>
+          <button
+            type="button"
+            onClick={startTrial}
+            disabled={trialEnded}
+            className={`mt-4 w-full rounded-xl border px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+              theme === 'dark'
+                ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                : 'border-slate-300 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Start 14-Day Free Trial
+          </button>
+        </div>
 
         <div className="mt-8 flex items-start gap-2.5 rounded-xl border border-slate-200/70 dark:border-slate-700/60 bg-slate-50/60 dark:bg-slate-800/40 p-3.5">
           <ShieldCheck className="h-4 w-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />

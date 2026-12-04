@@ -11,6 +11,8 @@ type Tab = 'releases' | 'guide';
 
 const STORAGE_KEY = 'sas4erp-release-portal-session';
 const THEME_KEY = 'sas4erp-release-portal-theme';
+const TRIAL_KEY = 'sas4erp-release-portal-trial-end';
+const TRIAL_DURATION_MS = 14 * 24 * 60 * 60 * 1000;
 
 const applyTheme = (theme: Theme) => {
   document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -20,7 +22,9 @@ const applyTheme = (theme: Theme) => {
 export const ReleasePortal: React.FC = () => {
   const [unlocked, setUnlocked] = useState(() => {
     try {
-      return sessionStorage.getItem(STORAGE_KEY) === 'unlocked';
+      if (sessionStorage.getItem(STORAGE_KEY) === 'unlocked') return true;
+      const trialEnd = Number(localStorage.getItem(TRIAL_KEY) || '0');
+      return Boolean(trialEnd) && Date.now() < trialEnd;
     } catch {
       return false;
     }
@@ -38,6 +42,18 @@ export const ReleasePortal: React.FC = () => {
     applyTheme(theme);
     try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
   }, [theme]);
+
+  const startTrialIfNeeded = () => {
+    try {
+      if (!localStorage.getItem(TRIAL_KEY)) {
+        localStorage.setItem(TRIAL_KEY, String(Date.now() + TRIAL_DURATION_MS));
+        return true;
+      }
+      return Date.now() < Number(localStorage.getItem(TRIAL_KEY) || '0');
+    } catch {
+      return false;
+    }
+  };
 
   const unlock = () => {
     try { sessionStorage.setItem(STORAGE_KEY, 'unlocked'); } catch { /* ignore */ }
@@ -148,7 +164,7 @@ export const ReleasePortal: React.FC = () => {
         <AnimatePresence mode="wait">
           {!unlocked ? (
             <motion.div key="gate" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-              <AccessGate onUnlock={unlock} theme={theme} />
+              <AccessGate onUnlock={unlock} theme={theme} onTrial={startTrialIfNeeded} />
             </motion.div>
           ) : (
             <motion.div
