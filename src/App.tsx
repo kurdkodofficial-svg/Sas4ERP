@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import { LanguageProvider } from './context/LanguageContext';
 import { FirebaseProvider } from './context/FirebaseContext';
 import { ERPProvider, useERP } from './context/ERPContext';
@@ -53,6 +54,7 @@ const MainContent: React.FC = () => {
     licenseModalInitialTab
   } = useERP();
   const { language } = useLanguage();
+  const prefersReducedMotion = useReducedMotion();
 
   const isAuthorized = hasModuleAccess(currentUser, activeTab);
 
@@ -141,7 +143,7 @@ const MainContent: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col font-sans selection:bg-slate-900 selection:text-white">
+    <div className="relative min-h-screen bg-[var(--skiper-canvas)] text-[var(--skiper-ink)] flex flex-col font-sans selection:bg-[#141416] selection:text-white">
       <SkylineBackground />
       <Header />
 
@@ -149,7 +151,14 @@ const MainContent: React.FC = () => {
         <Sidebar />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto max-w-[1600px] mx-auto w-full">
-          {renderActiveView()}
+          <motion.div
+            key={activeTab}
+            initial={prefersReducedMotion ? false : { opacity: 0.72, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          >
+            {renderActiveView()}
+          </motion.div>
         </main>
       </div>
 

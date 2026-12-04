@@ -1,12 +1,24 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import JSZip from 'jszip';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import QRCode from 'qrcode';
+import { requireAuth, AuthRequest } from './src/middleware/auth.ts';
+import {
+  getOrCreateUser,
+  getWorkspaceForOwner,
+  syncWorkspaceForOwner,
+  listTenantsForUser,
+  provisionHoldingTenant,
+  inviteMemberToTenant,
+  TenantAccessError,
+} from './src/db/erpRepository.ts';
+import { ensureExternalPostgresSchema } from './src/db/index.ts';
 
 process.env.DISABLE_HMR = 'true';
 dotenv.config();
@@ -67,6 +79,24 @@ app.get('/api/export-codebase-zip', async (req: Request, res: Response) => {
     const zip = new JSZip();
     const rootDir = __dirname;
     const ignoreDirs = new Set(['node_modules', 'dist', '.git', '.cache', '.vite', '.aistudio']);
+    const isSensitiveFile = (name: string) => {
+      const lower = name.toLowerCase();
+      if (lower === '.env.example') return false;
+      return (
+        lower === '.env' ||
+        lower.startsWith('.env.') ||
+        lower === 'firebase-applet-config.json' ||
+        lower.startsWith('service-account') ||
+        lower.endsWith('.pem') ||
+        lower.endsWith('.key') ||
+        lower.endsWith('.p12') ||
+        lower.endsWith('.pfx') ||
+        lower.endsWith('.sqlite') ||
+        lower.endsWith('.db') ||
+        lower.endsWith('.log') ||
+        lower === '.ds_store'
+      );
+    };
 
     async function addFolderToZip(currentDir: string, zipFolder: any) {
       const entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
@@ -77,8 +107,7 @@ app.get('/api/export-codebase-zip', async (req: Request, res: Response) => {
           const subFolder = zipFolder.folder(entry.name);
           await addFolderToZip(fullPath, subFolder);
         } else if (entry.isFile()) {
-          // Skip enormous binary dumps or cache
-          if (entry.name.endsWith('.log')) continue;
+          if (isSensitiveFile(entry.name)) continue;
           const content = await fs.promises.readFile(fullPath);
           zipFolder.file(entry.name, content);
         }
@@ -94,7 +123,10 @@ app.get('/api/export-codebase-zip', async (req: Request, res: Response) => {
     });
 
     const dateStr = new Date().toISOString().split('T')[0];
-    const filename = `SAS4ERP-Full-Source-Code-${dateStr}.zip`;
+    const isRoarTarget = String(req.query.target || '').toLowerCase() === 'roar-ai';
+    const filename = isRoarTarget
+      ? `SAS4ERP-RoarAI-Deploy-Ready-${dateStr}.zip`
+      : `SAS4ERP-Full-Source-Code-${dateStr}.zip`;
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -144,11 +176,12 @@ const enforceLicenseMiddleware = (req: Request, res: Response, next: Function) =
     serverLicenseState.licenseType = 'EXPIRED';
   }
 
-  // Exempt public status, auth, and activation endpoints
+  // Exempt public status, auth, postgres sync, and activation endpoints
   if (
     req.path.startsWith('/api/license') ||
     req.path.startsWith('/api/health') ||
     req.path.startsWith('/api/auth') ||
+    req.path.startsWith('/api/postgres') ||
     req.method === 'GET'
   ) {
     return next();
@@ -311,16 +344,47 @@ interface OwnerOtpRecord {
   createdAt: string;
 }
 
+const AUTHORIZED_OWNER_EMAIL = 'kurdkodofficial@gmail.com';
 const activeOwnerOtps = new Map<string, OwnerOtpRecord>();
+const otpDispatchRateLimit = new Map<string, number[]>();
 
-// 1. Send Numeric OTP to kurdkodofficial@gmail.com
+const safeCompareStrings = (a: string, b: string): boolean => {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+// 1. Send Numeric OTP to authorized owner email
 app.post('/api/auth/send-owner-otp', (req: Request, res: Response) => {
-  const emailInput = (req.body.email || 'kurdkodofficial@gmail.com').trim().toLowerCase();
-  const targetEmail = emailInput === 'kurdkodofficial@gmail.com' ? 'kurdkodofficial@gmail.com' : emailInput;
+  const emailInput = String(req.body?.email || '').trim().toLowerCase();
+  const targetEmail = emailInput || AUTHORIZED_OWNER_EMAIL;
 
-  // Generate 6-digit numeric verification OTP
-  const numericCode = Math.floor(100000 + Math.random() * 900000).toString();
-  const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
+  if (targetEmail !== AUTHORIZED_OWNER_EMAIL) {
+    return res.status(403).json({
+      success: false,
+      messageKu: 'تەنها ئیمەیلی فەرمی خاوەنی سەکۆ ڕێگەپێدراوە بۆ وەرگرتنی کۆدی مسۆگەربوون.',
+      messageEn: 'Only the authorized platform owner email may request a verification code.'
+    });
+  }
+
+  // Rate limit: max 5 requests per 10 minutes
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const recentTimestamps = (otpDispatchRateLimit.get(targetEmail) || []).filter(ts => now - ts < windowMs);
+  if (recentTimestamps.length >= 5) {
+    return res.status(429).json({
+      success: false,
+      messageKu: 'داواکاری کۆد زۆر بووە. تکایە چەند خولەکێک چاوەڕوان بە و دووبارە هەوڵبدەرەوە.',
+      messageEn: 'Too many OTP requests. Please wait a few minutes before requesting another code.'
+    });
+  }
+  recentTimestamps.push(now);
+  otpDispatchRateLimit.set(targetEmail, recentTimestamps);
+
+  // Generate cryptographically secure 6-digit numeric verification OTP
+  const numericCode = crypto.randomInt(100000, 1000000).toString();
+  const expiresAt = now + windowMs;
 
   activeOwnerOtps.set(targetEmail, {
     code: numericCode,
@@ -330,43 +394,51 @@ app.post('/api/auth/send-owner-otp', (req: Request, res: Response) => {
     createdAt: new Date().toISOString()
   });
 
-  console.log(`\n=============================================================`);
-  console.log(`[SAS4ERP OWNER AUTH EMAIL DISPATCH]`);
-  console.log(`To: ${targetEmail}`);
-  console.log(`Subject: 🔐 کۆدی مسۆگەربوونی خاوەنی باڵای سیستەم: ${numericCode}`);
-  console.log(`Security Code (6-Digit OTP): ${numericCode}`);
-  console.log(`Expires: In 10 minutes (${new Date(expiresAt).toLocaleTimeString()})`);
-  console.log(`=============================================================\n`);
+  console.log(`[SAS4ERP OWNER AUTH] OTP issued for ${targetEmail} (expires in 10m)`);
 
-  res.json({
+  const responsePayload: Record<string, unknown> = {
     success: true,
     email: targetEmail,
-    code: numericCode,
     expiresInSeconds: 600,
     messageKu: `کۆدی مسۆگەربوونی ژمارەیی بە سەرکەوتوویی بۆ (${targetEmail}) نێردرا. تکایە کۆدەکە داخڵ بکە.`,
     messageEn: `Numeric verification OTP successfully dispatched to (${targetEmail}). Please enter the code.`,
     dispatchedAt: new Date().toISOString()
-  });
+  };
+
+  if (process.env.NODE_ENV !== 'production') {
+    responsePayload.code = numericCode;
+  }
+
+  res.json(responsePayload);
 });
 
 // 2. Verify Owner Numeric OTP
 app.post('/api/auth/verify-owner-otp', (req: Request, res: Response) => {
-  const { email, otp } = req.body;
-  const targetEmail = (email || 'kurdkodofficial@gmail.com').trim().toLowerCase();
-  const cleanOtp = (otp || '').trim();
+  const { email, otp } = req.body || {};
+  const targetEmail = String(email || AUTHORIZED_OWNER_EMAIL).trim().toLowerCase();
+  const cleanOtp = String(otp || '').trim();
 
-  if (!cleanOtp) {
+  if (targetEmail !== AUTHORIZED_OWNER_EMAIL) {
+    return res.status(403).json({
+      success: false,
+      messageKu: 'ئەم ئیمەیلە مۆڵەتی خاوەنی سەکۆی نییە.',
+      messageEn: 'Unauthorized platform owner email.'
+    });
+  }
+
+  if (!/^\d{6}$/.test(cleanOtp)) {
     return res.status(400).json({
       success: false,
-      messageKu: 'تکایە کۆدی مسۆگەربوون بنووسە.',
-      messageEn: 'Please provide the verification code.'
+      messageKu: 'تکایە کۆدی مسۆگەربوونی ٦ ژمارەیی بنووسە.',
+      messageEn: 'Please provide a valid 6-digit numeric verification code.'
     });
   }
 
   const record = activeOwnerOtps.get(targetEmail);
-  const isMasterRecovery = cleanOtp === '779911' || cleanOtp === '847291';
+  const envRecoveryCode = process.env.OWNER_RECOVERY_CODE?.trim() || '';
+  const isEnvRecoveryMatch = Boolean(envRecoveryCode && safeCompareStrings(cleanOtp, envRecoveryCode));
 
-  if (!record && !isMasterRecovery) {
+  if (!record && !isEnvRecoveryMatch) {
     return res.status(400).json({
       success: false,
       messageKu: 'هیچ کۆدێکی کارا بۆ ئەم ئیمەیلە نەدۆزرایەوە. تکایە داوای کۆدی نوێ بکە.',
@@ -374,7 +446,7 @@ app.post('/api/auth/verify-owner-otp', (req: Request, res: Response) => {
     });
   }
 
-  if (record && !isMasterRecovery) {
+  if (record && !isEnvRecoveryMatch) {
     if (Date.now() > record.expiresAt) {
       activeOwnerOtps.delete(targetEmail);
       return res.status(400).json({
@@ -394,7 +466,7 @@ app.post('/api/auth/verify-owner-otp', (req: Request, res: Response) => {
       });
     }
 
-    if (record.code !== cleanOtp) {
+    if (!safeCompareStrings(record.code, cleanOtp)) {
       return res.status(400).json({
         success: false,
         messageKu: 'کۆدی مسۆگەربوون نادروستە! تکایە ئەو ٦ ژمارەیە بنووسە کە بۆ ئیمەیلت نێردراوە.',
@@ -5929,8 +6001,171 @@ app.post('/api/it-alerts/dispatch-notification', (req: Request, res: Response) =
   });
 });
 
+// ==========================================
+// CLOUD SQL (POSTGRESQL) MULTI-TENANT WORKSPACE API ROUTES
+// Secured via Firebase Admin ID Token verification + strict per-Holding isolation
+// ==========================================
+app.get('/api/postgres/tenants', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email || 'user@holding.local';
+    if (!uid) {
+      return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
+    }
+
+    await getOrCreateUser(uid, email, req.user?.name, req.user?.picture);
+    const tenants = await listTenantsForUser(uid, email);
+    return res.json({ success: true, tenants });
+  } catch (error: any) {
+    console.error('Failed to list PostgreSQL tenants:', error);
+    return res.status(500).json({
+      error: error?.message || 'Failed to list holding workspaces',
+    });
+  }
+});
+
+app.post('/api/postgres/tenants/provision', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email || 'user@holding.local';
+    if (!uid) {
+      return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
+    }
+
+    const { name, nameKu, nameAr, chairmanName, legalRegNo, subscriptionPlan } = req.body || {};
+    if (!name || typeof name !== 'string' || !name.trim()) {
+      return res.status(400).json({ error: 'Holding name is required to provision an isolated workspace' });
+    }
+
+    const workspace = await provisionHoldingTenant(uid, email, req.user?.name, req.user?.picture, {
+      name: name.trim(),
+      nameKu: typeof nameKu === 'string' ? nameKu : undefined,
+      nameAr: typeof nameAr === 'string' ? nameAr : undefined,
+      chairmanName: typeof chairmanName === 'string' ? chairmanName : undefined,
+      legalRegNo: typeof legalRegNo === 'string' ? legalRegNo : undefined,
+      subscriptionPlan: typeof subscriptionPlan === 'string' ? subscriptionPlan : 'TRIAL_14D',
+    });
+
+    return res.status(201).json({ success: true, ...workspace });
+  } catch (error: any) {
+    if (error instanceof TenantAccessError) {
+      return res.status(403).json({ error: error.message });
+    }
+    console.error('Failed to provision PostgreSQL holding tenant:', error);
+    return res.status(500).json({
+      error: error?.message || 'Failed to provision isolated holding workspace',
+    });
+  }
+});
+
+app.post('/api/postgres/tenants/:holdingId/members', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email || 'user@holding.local';
+    if (!uid) {
+      return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
+    }
+
+    const { holdingId } = req.params;
+    const { memberEmail, role } = req.body || {};
+    if (!memberEmail || typeof memberEmail !== 'string' || !memberEmail.includes('@')) {
+      return res.status(400).json({ error: 'A valid member email is required' });
+    }
+
+    const members = await inviteMemberToTenant(uid, email, holdingId, memberEmail, role);
+    return res.json({ success: true, members });
+  } catch (error: any) {
+    if (error instanceof TenantAccessError) {
+      return res.status(403).json({ error: error.message });
+    }
+    console.error('Failed to invite member to PostgreSQL tenant:', error);
+    return res.status(500).json({
+      error: error?.message || 'Failed to add member to holding workspace',
+    });
+  }
+});
+
+app.get('/api/postgres/workspace', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email || 'user@holding.local';
+    if (!uid) {
+      return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
+    }
+
+    const requestedHoldingId =
+      typeof req.query.holdingId === 'string' && req.query.holdingId.trim()
+        ? req.query.holdingId.trim()
+        : undefined;
+
+    await getOrCreateUser(uid, email, req.user?.name, req.user?.picture);
+    const workspace = await getWorkspaceForOwner(uid, email, requestedHoldingId);
+    return res.json({ success: true, ...workspace });
+  } catch (error: any) {
+    if (error instanceof TenantAccessError) {
+      return res.status(403).json({ error: error.message });
+    }
+    console.error('Failed to fetch PostgreSQL workspace:', error);
+    return res.status(500).json({
+      error: error?.message || 'Failed to load workspace data',
+    });
+  }
+});
+
+app.post('/api/postgres/workspace/sync', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email || 'user@holding.local';
+    if (!uid) {
+      return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
+    }
+
+    const { holdingId, holding, companies, projects, purchaseOrders, modules, reason } = req.body || {};
+    if (!holding || typeof holding !== 'object') {
+      return res.status(400).json({ error: 'Invalid payload: holding object is required' });
+    }
+
+    const safeModules =
+      modules && typeof modules === 'object' && !Array.isArray(modules) ? modules : undefined;
+
+    const workspace = await syncWorkspaceForOwner(
+      uid,
+      email,
+      req.user?.name,
+      req.user?.picture,
+      {
+        holding,
+        companies: Array.isArray(companies) ? companies : [],
+        projects: Array.isArray(projects) ? projects : [],
+        purchaseOrders: Array.isArray(purchaseOrders) ? purchaseOrders : [],
+        modules: safeModules,
+      },
+      typeof reason === 'string' ? reason : 'SYNC_WORKSPACE',
+      typeof holdingId === 'string' && holdingId.trim() ? holdingId.trim() : undefined
+    );
+
+    return res.json({ success: true, ...workspace });
+  } catch (error: any) {
+    if (error instanceof TenantAccessError) {
+      return res.status(403).json({ error: error.message });
+    }
+    console.error('Failed to sync PostgreSQL workspace:', error);
+    return res.status(500).json({
+      error: error?.message || 'Failed to save workspace data',
+    });
+  }
+});
+
 // Vite & Static Asset Handling
 async function startServer() {
+  if (process.env.DATABASE_URL?.trim()) {
+    try {
+      await ensureExternalPostgresSchema();
+    } catch (dbErr) {
+      console.error('[SAS4ERP DB] External PostgreSQL schema bootstrap skipped:', dbErr);
+    }
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {

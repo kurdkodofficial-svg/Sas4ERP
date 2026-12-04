@@ -48,7 +48,9 @@ import {
   Forward,
   Filter,
   SlidersHorizontal,
-  MessageSquare
+  MessageSquare,
+  Clock,
+  CalendarClock
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -56,6 +58,7 @@ import { getApiUrl } from '../../utils/apiConfig';
 import {
   KelegramChat,
   KelegramMessage,
+  KelegramScheduledMessage,
   KelegramFolder,
   KelegramSticker,
   KelegramAttachment
@@ -104,6 +107,72 @@ const playTelegramSound = (type: 'send' | 'receive' | 'record' | 'pop') => {
   } catch (err) {
     // Ignore audio autoplay restrictions
   }
+};
+
+const toLocalDateTimeInputValue = (timestampMs: number): string => {
+  const date = new Date(timestampMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+const formatScheduledDateTime = (timestampMs: number, language: string): string => {
+  const target = new Date(timestampMs);
+  const now = new Date();
+  const timePart = target.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  const isSameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const isTomorrow =
+    target.getFullYear() === tomorrow.getFullYear() &&
+    target.getMonth() === tomorrow.getMonth() &&
+    target.getDate() === tomorrow.getDate();
+
+  if (isSameDay) {
+    const label = language === 'ku' ? 'ئەمڕۆ' : language === 'ar' ? 'اليوم' : 'Today';
+    return `${label}, ${timePart}`;
+  }
+  if (isTomorrow) {
+    const label = language === 'ku' ? 'سبەینێ' : language === 'ar' ? 'غداً' : 'Tomorrow';
+    return `${label}, ${timePart}`;
+  }
+  const datePart = target.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${datePart}, ${timePart}`;
+};
+
+const formatRelativeCountdown = (scheduledFor: number, nowMs: number, language: string): string => {
+  const diffSec = Math.max(0, Math.ceil((scheduledFor - nowMs) / 1000));
+  if (diffSec < 60) {
+    return language === 'ku'
+      ? `دوای ${diffSec} چرکە`
+      : language === 'ar'
+        ? `بعد ${diffSec} ث`
+        : `in ${diffSec}s`;
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return language === 'ku'
+      ? `دوای ${diffMin} خولەک`
+      : language === 'ar'
+        ? `بعد ${diffMin} د`
+        : `in ${diffMin}m`;
+  }
+  const diffHr = Math.floor(diffMin / 60);
+  const remMin = diffMin % 60;
+  if (diffHr < 24) {
+    if (language === 'ku') return remMin > 0 ? `دوای ${diffHr} کاتژمێر و ${remMin} خ` : `دوای ${diffHr} کاتژمێر`;
+    if (language === 'ar') return remMin > 0 ? `بعد ${diffHr} س و ${remMin} د` : `بعد ${diffHr} س`;
+    return remMin > 0 ? `in ${diffHr}h ${remMin}m` : `in ${diffHr}h`;
+  }
+  const diffDays = Math.floor(diffHr / 24);
+  const remHr = diffHr % 24;
+  if (language === 'ku') return remHr > 0 ? `دوای ${diffDays} ڕۆژ و ${remHr} ک` : `دوای ${diffDays} ڕۆژ`;
+  if (language === 'ar') return remHr > 0 ? `بعد ${diffDays} ي و ${remHr} س` : `بعد ${diffDays} ي`;
+  return remHr > 0 ? `in ${diffDays}d ${remHr}h` : `in ${diffDays}d`;
 };
 
 interface KelegramAppProps {
@@ -163,6 +232,25 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
   const [newChatName, setNewChatName] = useState<string>('');
   const [newChatDesc, setNewChatDesc] = useState<string>('');
 
+  // Scheduled Messages State (persisted to localStorage)
+  const [scheduledMessages, setScheduledMessages] = useState<KelegramScheduledMessage[]>(() => {
+    try {
+      const saved = localStorage.getItem('kelegram_scheduled_messages_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [isSchedulePickerOpen, setIsSchedulePickerOpen] = useState<boolean>(false);
+  const [scheduledDateTime, setScheduledDateTime] = useState<string>(() =>
+    toLocalDateTimeInputValue(Date.now() + 5 * 60 * 1000)
+  );
+  const [isScheduledQueueOpen, setIsScheduledQueueOpen] = useState<boolean>(false);
+  const [scheduleNowTick, setScheduleNowTick] = useState<number>(() => Date.now());
+  const dispatchedScheduleIdsRef = useRef<Set<string>>(new Set());
+
   // Context Menu & Quick Action States (Right-Click Telegram Menu)
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -214,6 +302,12 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     } catch {}
   }, [messagesMap]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('kelegram_scheduled_messages_v1', JSON.stringify(scheduledMessages));
+    } catch {}
+  }, [scheduledMessages]);
+
   // Scroll to bottom on message update
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -225,6 +319,9 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     if (!chatSearchKeyword.trim()) return true;
     return msg.text?.toLowerCase().includes(chatSearchKeyword.toLowerCase());
   });
+  const activeChatScheduledMessages = scheduledMessages
+    .filter(msg => msg.chatId === activeChatId)
+    .sort((a, b) => a.scheduledFor - b.scheduledFor);
 
   // Global Search Filtering across Contacts, Message Content, and Chat Types
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -475,7 +572,7 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
   };
 
   // Bot response engine
-  const handleBotInteraction = (cmd: string) => {
+  const handleBotInteraction = (cmd: string, targetChatId: string = activeChatId) => {
     setIsBotTyping(true);
     setTimeout(() => {
       setIsBotTyping(false);
@@ -511,7 +608,7 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
 
       const botMsg: KelegramMessage = {
         id: `msg-bot-${Date.now()}`,
-        chatId: activeChatId,
+        chatId: targetChatId,
         senderId: 'bot-erp',
         senderName: 'بۆتی هۆشمەندی کەڵەگرام',
         senderAvatar: '🤖',
@@ -524,9 +621,9 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
 
       setMessagesMap(prev => ({
         ...prev,
-        [activeChatId]: [...(prev[activeChatId] || []), botMsg],
+        [targetChatId]: [...(prev[targetChatId] || []), botMsg],
       }));
-      updateChatLastMessage(activeChatId, replyContent.slice(0, 45) + '...');
+      updateChatLastMessage(targetChatId, replyContent.slice(0, 45) + '...');
       playTelegramSound('receive');
     }, 700);
   };
@@ -600,6 +697,202 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     setTimeout(() => {
       setToastMessage(prev => (prev === msg ? null : prev));
     }, 2800);
+  };
+
+  // Deliver one or more due scheduled messages into their respective chats
+  const deliverScheduledMessages = (items: KelegramScheduledMessage[]) => {
+    if (items.length === 0) return;
+
+    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    setMessagesMap(prev => {
+      const next = { ...prev };
+      for (const item of items) {
+        const deliveredMsg: KelegramMessage = {
+          id: `msg-sched-${item.id}`,
+          chatId: item.chatId,
+          senderId: item.senderId,
+          senderName: item.senderName,
+          senderAvatar: item.senderAvatar,
+          senderRole: item.senderRole,
+          text: item.text,
+          timestamp: timeStr,
+          status: 'sent',
+          isOutgoing: true,
+          isDirective: item.isDirective,
+          priority: item.priority,
+          replyTo: item.replyTo,
+        };
+        next[item.chatId] = [...(next[item.chatId] || []), deliveredMsg];
+      }
+      return next;
+    });
+
+    items.forEach(item => {
+      updateChatLastMessage(item.chatId, item.text);
+      const targetChat = chats.find(c => c.id === item.chatId);
+      if (targetChat?.type === 'bot' || item.chatId === 'chat-bot-erp') {
+        handleBotInteraction(item.text, item.chatId);
+      }
+    });
+
+    playTelegramSound('send');
+    showToast(
+      language === 'ku'
+        ? items.length === 1
+          ? 'پەیامی خشتەکراو نێردرا'
+          : `${items.length} پەیامی خشتەکراو نێردران`
+        : language === 'ar'
+          ? items.length === 1
+            ? 'تم إرسال الرسالة المجدولة'
+            : `تم إرسال ${items.length} رسائل مجدولة`
+          : items.length === 1
+            ? 'Scheduled message sent'
+            : `${items.length} scheduled messages sent`
+    );
+  };
+
+  // Automatic background scheduler loop for due scheduledMessages
+  useEffect(() => {
+    if (scheduledMessages.length === 0) return;
+
+    const checkDueScheduled = () => {
+      const now = Date.now();
+      setScheduleNowTick(now);
+
+      const dueItems = scheduledMessages.filter(
+        item => item.scheduledFor <= now && !dispatchedScheduleIdsRef.current.has(item.id)
+      );
+
+      if (dueItems.length > 0) {
+        dueItems.forEach(item => dispatchedScheduleIdsRef.current.add(item.id));
+        const dueIds = new Set(dueItems.map(item => item.id));
+        setScheduledMessages(prev => prev.filter(item => !dueIds.has(item.id)));
+        deliverScheduledMessages(dueItems);
+      }
+    };
+
+    checkDueScheduled();
+    const timer = window.setInterval(checkDueScheduled, 1000);
+    return () => window.clearInterval(timer);
+  }, [scheduledMessages]);
+
+  // Open/toggle the schedule time-picker popover
+  const toggleSchedulePicker = () => {
+    setIsEmojiPickerOpen(false);
+    setIsSchedulePickerOpen(prev => {
+      const next = !prev;
+      if (next) {
+        const parsedCurrent = new Date(scheduledDateTime).getTime();
+        if (!parsedCurrent || Number.isNaN(parsedCurrent) || parsedCurrent <= Date.now() + 30_000) {
+          setScheduledDateTime(toLocalDateTimeInputValue(Date.now() + 5 * 60 * 1000));
+        }
+      }
+      return next;
+    });
+  };
+
+  // Apply quick time preset to the time-picker input
+  const applySchedulePreset = (preset: '1m' | '5m' | '30m' | '1h' | 'tomorrow9') => {
+    let targetMs = Date.now() + 5 * 60 * 1000;
+    if (preset === '1m') targetMs = Date.now() + 60 * 1000;
+    else if (preset === '5m') targetMs = Date.now() + 5 * 60 * 1000;
+    else if (preset === '30m') targetMs = Date.now() + 30 * 60 * 1000;
+    else if (preset === '1h') targetMs = Date.now() + 60 * 60 * 1000;
+    else if (preset === 'tomorrow9') {
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setHours(9, 0, 0, 0);
+      targetMs = tomorrow.getTime();
+    }
+    setScheduledDateTime(toLocalDateTimeInputValue(targetMs));
+  };
+
+  // Schedule current message for the chosen date & time
+  const handleScheduleMessage = () => {
+    const trimmed = inputText.trim();
+    if (!trimmed) {
+      showToast(
+        language === 'ku'
+          ? 'تکایە سەرەتا دەقی پەیامەکە بنووسە'
+          : language === 'ar'
+            ? 'يرجى كتابة نص الرسالة أولاً'
+            : 'Write a message first before scheduling'
+      );
+      return;
+    }
+
+    const targetMs = new Date(scheduledDateTime).getTime();
+    if (!scheduledDateTime || Number.isNaN(targetMs) || targetMs <= Date.now()) {
+      showToast(
+        language === 'ku'
+          ? 'تکایە کاتێک لە داهاتوودا هەڵبژێرە'
+          : language === 'ar'
+            ? 'يرجى اختيار وقت في المستقبل'
+            : 'Please pick a future date and time'
+      );
+      return;
+    }
+
+    const newScheduled: KelegramScheduledMessage = {
+      id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      chatId: activeChatId,
+      senderId: currentUser.id || 'user-owner',
+      senderName: language === 'ku' ? `${currentUser.name} (تۆ)` : `${currentUser.name} (You)`,
+      senderAvatar: '👑',
+      senderRole: currentUser.role,
+      text: trimmed,
+      scheduledFor: targetMs,
+      createdAt: Date.now(),
+      isDirective: priority === 'HOLDING_DIRECTIVE',
+      priority,
+      replyTo: replyingMessage
+        ? {
+            id: replyingMessage.id,
+            senderName: replyingMessage.senderName,
+            text: replyingMessage.text || (language === 'ku' ? 'میدیا/دەنگ' : 'Media/Voice'),
+          }
+        : undefined,
+    };
+
+    setScheduledMessages(prev =>
+      [...prev, newScheduled].sort((a, b) => a.scheduledFor - b.scheduledFor)
+    );
+    setInputText('');
+    setReplyingMessage(null);
+    setIsSchedulePickerOpen(false);
+    setIsScheduledQueueOpen(true);
+    playTelegramSound('pop');
+
+    const formattedTime = formatScheduledDateTime(targetMs, language);
+    showToast(
+      language === 'ku'
+        ? `پەیامەکە خشتەکرا بۆ ${formattedTime}`
+        : language === 'ar'
+          ? `تمت جدولة الرسالة لـ ${formattedTime}`
+          : `Message scheduled for ${formattedTime}`
+    );
+  };
+
+  // Immediately deliver a queued scheduled message
+  const handleSendScheduledNow = (item: KelegramScheduledMessage) => {
+    if (dispatchedScheduleIdsRef.current.has(item.id)) return;
+    dispatchedScheduleIdsRef.current.add(item.id);
+    setScheduledMessages(prev => prev.filter(m => m.id !== item.id));
+    deliverScheduledMessages([item]);
+  };
+
+  // Cancel and delete a queued scheduled message
+  const handleCancelScheduledMessage = (id: string) => {
+    setScheduledMessages(prev => prev.filter(m => m.id !== id));
+    playTelegramSound('pop');
+    showToast(
+      language === 'ku'
+        ? 'پەیامی خشتەکراو هەڵوەشێندرایەوە'
+        : language === 'ar'
+          ? 'تم إلغاء الرسالة المجدولة'
+          : 'Scheduled message canceled'
+    );
   };
 
   // Close context menu on click outside or escape key
@@ -1130,12 +1423,29 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-snug">
                           {chat.lastMessageText}
                         </p>
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {(() => {
+                            const chatScheduledCount = scheduledMessages.filter(m => m.chatId === chat.id).length;
+                            if (chatScheduledCount === 0) return null;
+                            return (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#2AABEE] tabular-nums"
+                                title={
+                                  language === 'ku'
+                                    ? `${chatScheduledCount} پەیامی خشتەکراو`
+                                    : `${chatScheduledCount} scheduled`
+                                }
+                              >
+                                <Clock className="w-3 h-3" />
+                                <span>{chatScheduledCount}</span>
+                              </span>
+                            );
+                          })()}
                           {chat.isPinned && (
                             <Pin className="w-3 h-3 text-slate-400 rotate-45" />
                           )}
                           {chat.unreadCount > 0 && (
-                            <span className="px-1.5 py-0.2 rounded-full bg-[#2AABEE] text-white text-[10px] font-black min-w-[18px] text-center shadow-xs">
+                            <span className="px-1.5 py-0.2 rounded-full bg-[#2AABEE] text-white text-[10px] font-black min-w-[18px] text-center shadow-xs tabular-nums">
                               {chat.unreadCount}
                             </span>
                           )}
@@ -1624,6 +1934,238 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
               </div>
             )}
 
+            {/* Scheduled Messages Queue Bar & Expandable List */}
+            {activeChatScheduledMessages.length > 0 && (
+              <div
+                className={`mb-2.5 rounded-xl border overflow-hidden transition-colors ${
+                  isDarkMode
+                    ? 'bg-slate-900/90 border-slate-700/90 text-slate-100'
+                    : 'bg-slate-50 border-slate-200 text-slate-800'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setIsScheduledQueueOpen(prev => !prev)}
+                  className={`w-full px-3.5 py-2 flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors ${
+                    isDarkMode ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100/80'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CalendarClock className="w-4 h-4 text-[#2AABEE] shrink-0" />
+                    <span className="font-semibold truncate">
+                      {language === 'ku'
+                        ? `${activeChatScheduledMessages.length} پەیامی خشتەکراو`
+                        : language === 'ar'
+                          ? `${activeChatScheduledMessages.length} رسائل مجدولة`
+                          : `${activeChatScheduledMessages.length} Scheduled ${
+                              activeChatScheduledMessages.length === 1 ? 'Message' : 'Messages'
+                            }`}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-400">·</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                      {formatScheduledDateTime(activeChatScheduledMessages[0].scheduledFor, language)}
+                      {' · '}
+                      {formatRelativeCountdown(activeChatScheduledMessages[0].scheduledFor, scheduleNowTick, language)}
+                    </span>
+                  </div>
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-150 ${
+                      isScheduledQueueOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isScheduledQueueOpen && (
+                  <div
+                    className={`max-h-44 overflow-y-auto divide-y ${
+                      isDarkMode ? 'border-t border-slate-800 divide-slate-800' : 'border-t border-slate-200 divide-slate-200'
+                    }`}
+                  >
+                    {activeChatScheduledMessages.map(item => (
+                      <div
+                        key={item.id}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium truncate">
+                            {item.text}
+                          </p>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            <Clock className="w-3 h-3 text-[#2AABEE] shrink-0" />
+                            <span>{formatScheduledDateTime(item.scheduledFor, language)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatRelativeCountdown(item.scheduledFor, scheduleNowTick, language)}</span>
+                            {item.priority === 'URGENT' && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                                  {language === 'ku' ? 'بەپەلە' : language === 'ar' ? 'عاجل' : 'Urgent'}
+                                </span>
+                              </>
+                            )}
+                            {item.priority === 'HOLDING_DIRECTIVE' && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                                  {language === 'ku' ? 'فەرمان' : language === 'ar' ? 'توجيه' : 'Directive'}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleSendScheduledNow(item)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                              isDarkMode
+                                ? 'bg-slate-800 hover:bg-[#2AABEE] text-slate-200 hover:text-white'
+                                : 'bg-white border border-slate-200 hover:border-[#2AABEE] hover:bg-[#2AABEE] text-slate-700 hover:text-white'
+                            }`}
+                            title={language === 'ku' ? 'ئێستا بینێرە' : language === 'ar' ? 'إرسال الآن' : 'Send now'}
+                          >
+                            <Send className="w-3 h-3" />
+                            <span>{language === 'ku' ? 'ئێستا' : language === 'ar' ? 'الآن' : 'Send now'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCancelScheduledMessage(item.id)}
+                            className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                              isDarkMode
+                                ? 'text-slate-400 hover:text-rose-400 hover:bg-rose-950/40'
+                                : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50'
+                            }`}
+                            title={language === 'ku' ? 'هەڵوەشاندنەوە' : language === 'ar' ? 'إلغاء' : 'Cancel scheduled message'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Schedule Message Time-Picker Popover */}
+            {isSchedulePickerOpen && (
+              <div
+                className={`p-4 mb-2.5 rounded-2xl border shadow-lg transition-colors ${
+                  isDarkMode
+                    ? 'bg-slate-900 border-slate-700 text-slate-100'
+                    : 'bg-white border-slate-200 text-slate-900'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CalendarClock className="w-4 h-4 text-[#2AABEE] shrink-0" />
+                    <span className="text-xs font-bold truncate">
+                      {language === 'ku'
+                        ? 'خشتەکردنی کاتی ناردنی پەیام'
+                        : language === 'ar'
+                          ? 'جدولة وقت إرسال الرسالة'
+                          : 'Schedule Message'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsSchedulePickerOpen(false)}
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer transition-colors"
+                    aria-label="Close schedule picker"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Quick Time Presets */}
+                <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                  {[
+                    { id: '1m' as const, label: language === 'ku' ? '+١ خولەک' : language === 'ar' ? '+1 د' : '+1 min' },
+                    { id: '5m' as const, label: language === 'ku' ? '+٥ خولەک' : language === 'ar' ? '+5 د' : '+5 min' },
+                    { id: '30m' as const, label: language === 'ku' ? '+٣٠ خولەک' : language === 'ar' ? '+30 د' : '+30 min' },
+                    { id: '1h' as const, label: language === 'ku' ? '+١ کاتژمێر' : language === 'ar' ? '+1 س' : '+1 hour' },
+                    {
+                      id: 'tomorrow9' as const,
+                      label: language === 'ku' ? 'سبەینێ ٠٩:٠٠' : language === 'ar' ? 'غداً 09:00' : 'Tomorrow 09:00',
+                    },
+                  ].map(preset => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applySchedulePreset(preset.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
+                        isDarkMode
+                          ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Custom Date & Time Picker Input + Confirm Action */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="flex-1 min-w-0">
+                    <label htmlFor="kelegram-schedule-datetime" className="sr-only">
+                      {language === 'ku' ? 'بەروار و کات' : language === 'ar' ? 'التاريخ والوقت' : 'Schedule date and time'}
+                    </label>
+                    <input
+                      id="kelegram-schedule-datetime"
+                      type="datetime-local"
+                      value={scheduledDateTime}
+                      min={toLocalDateTimeInputValue(Date.now() + 60 * 1000)}
+                      onChange={e => setScheduledDateTime(e.target.value)}
+                      className={`w-full text-xs font-medium rounded-xl px-3 py-2 border focus:outline-none focus:ring-2 focus:ring-[#2AABEE] tabular-nums ${
+                        isDarkMode
+                          ? 'bg-slate-800 border-slate-700 text-slate-100 [color-scheme:dark]'
+                          : 'bg-slate-50 border-slate-200 text-slate-900 [color-scheme:light]'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsSchedulePickerOpen(false)}
+                      className={`px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        isDarkMode
+                          ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                          : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                      }`}
+                    >
+                      {language === 'ku' ? 'پاشگەزبوونەوە' : language === 'ar' ? 'إلغاء' : 'Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleScheduleMessage}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#2AABEE] hover:bg-[#229ED9] text-white flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-xs"
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>
+                        {language === 'ku'
+                          ? 'خشتەکردنی پەیام'
+                          : language === 'ar'
+                            ? 'جدولة الرسالة'
+                            : 'Schedule'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {!inputText.trim() && (
+                  <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    {language === 'ku'
+                      ? 'دەقی پەیامەکەت لە خانەی خوارەوە بنووسە و پاشان کلیک لە «خشتەکردنی پەیام» بکە.'
+                      : language === 'ar'
+                        ? 'اكتب رسالتك في الحقل أدناه ثم اضغط على «جدولة الرسالة».'
+                        : 'Type your message in the input box below, then click Schedule.'}
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Sticker / Emoji Drawer Panel */}
             {isEmojiPickerOpen && (
               <div
@@ -1740,7 +2282,10 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
                 {/* Sticker / Emoji Panel Trigger */}
                 <button
                   type="button"
-                  onClick={() => setIsEmojiPickerOpen(prev => !prev)}
+                  onClick={() => {
+                    setIsSchedulePickerOpen(false);
+                    setIsEmojiPickerOpen(prev => !prev);
+                  }}
                   className={`p-2.5 rounded-2xl transition cursor-pointer shrink-0 ${
                     isEmojiPickerOpen
                       ? 'bg-blue-500 text-white'
@@ -1769,6 +2314,29 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
                     }`}
                   />
                 </div>
+
+                {/* Schedule Time-Picker Trigger */}
+                <button
+                  type="button"
+                  onClick={toggleSchedulePicker}
+                  className={`p-2.5 rounded-2xl transition cursor-pointer shrink-0 ${
+                    isSchedulePickerOpen
+                      ? 'bg-[#2AABEE] text-white'
+                      : isDarkMode
+                        ? 'text-slate-400 hover:text-[#2AABEE] hover:bg-slate-800'
+                        : 'text-slate-500 hover:text-[#2AABEE] hover:bg-slate-100'
+                  }`}
+                  title={
+                    language === 'ku'
+                      ? 'خشتەکردنی کاتی ناردنی پەیام'
+                      : language === 'ar'
+                        ? 'جدولة الرسالة لوقت لاحق'
+                        : 'Schedule message for later'
+                  }
+                  aria-label="Schedule message"
+                >
+                  <CalendarClock className="w-5 h-5" />
+                </button>
 
                 {/* Mic OR Send Button */}
                 {inputText.trim() ? (

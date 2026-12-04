@@ -58,6 +58,25 @@ export interface KelegramMessage {
   botButtons?: KelegramBotButton[][];
 }
 
+export interface KelegramScheduledMessage {
+  id: string;
+  chatId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar?: string;
+  senderRole?: string;
+  text: string;
+  scheduledFor: number;
+  createdAt: number;
+  isDirective?: boolean;
+  priority?: 'NORMAL' | 'URGENT' | 'HOLDING_DIRECTIVE';
+  replyTo?: {
+    id: string;
+    senderName: string;
+    text: string;
+  };
+}
+
 export interface KelegramChat {
   id: string;
   type: KelegramChatType;

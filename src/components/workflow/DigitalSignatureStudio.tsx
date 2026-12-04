@@ -470,44 +470,56 @@ export const DigitalSignatureStudio: React.FC<DigitalSignatureStudioProps> = ({
 
   // Convert SVG Official Seal to DataURL for PO storage
   const getRenderedSealSvgString = () => {
-    const entityName = language === 'ku' && currentEntityDetails.nameKu ? currentEntityDetails.nameKu : currentEntityDetails.name;
-    const dept = language === 'ku' && departmentNameKu ? departmentNameKu : departmentName;
+    const escapeXml = (value: string) =>
+      String(value || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
+    const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(stampColor) ? stampColor : '#b91c1c';
+    const rawEntityName = language === 'ku' && currentEntityDetails.nameKu ? currentEntityDetails.nameKu : currentEntityDetails.name;
+    const entityName = escapeXml(rawEntityName.toUpperCase());
+    const safeStatusText = escapeXml(stampStatusText);
+    const safeRegNo = escapeXml(currentEntityDetails.regNo);
+
     return `
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
         <defs>
           <path id="circleTop" d="M 30, 100 A 70,70 0 0,1 170,100" fill="none" />
           <path id="circleBottom" d="M 170, 100 A 70,70 0 0,1 30,100" fill="none" />
         </defs>
-        <circle cx="100" cy="100" r="92" fill="none" stroke="${stampColor}" stroke-width="4.5" stroke-dasharray="${stampShape === 'DOUBLE_RING' ? 'none' : '6 3'}" />
-        <circle cx="100" cy="100" r="82" fill="none" stroke="${stampColor}" stroke-width="1.8" />
-        <circle cx="100" cy="100" r="54" fill="none" stroke="${stampColor}" stroke-width="2" />
+        <circle cx="100" cy="100" r="92" fill="none" stroke="${safeColor}" stroke-width="4.5" stroke-dasharray="${stampShape === 'DOUBLE_RING' ? 'none' : '6 3'}" />
+        <circle cx="100" cy="100" r="82" fill="none" stroke="${safeColor}" stroke-width="1.8" />
+        <circle cx="100" cy="100" r="54" fill="none" stroke="${safeColor}" stroke-width="2" />
         
-        <text font-family="Arial, sans-serif" font-size="10.5" font-weight="900" fill="${stampColor}" letter-spacing="1.5">
+        <text font-family="Arial, sans-serif" font-size="10.5" font-weight="900" fill="${safeColor}" letter-spacing="1.5">
           <textPath href="#circleTop" startOffset="50%" text-anchor="middle">
-            ${entityName.toUpperCase()}
+            ${entityName}
           </textPath>
         </text>
         
-        <text font-family="Arial, sans-serif" font-size="9" font-weight="bold" fill="${stampColor}" letter-spacing="1.2">
+        <text font-family="Arial, sans-serif" font-size="9" font-weight="bold" fill="${safeColor}" letter-spacing="1.2">
           <textPath href="#circleBottom" startOffset="50%" text-anchor="middle">
             ★ OFFICIAL AUTHORIZED SEAL ★
           </textPath>
         </text>
         
         <!-- Center Emblem / Crown / Shield -->
-        <g transform="translate(100, 84) scale(0.9)" text-anchor="middle" fill="${stampColor}">
-          <circle cx="0" cy="0" r="16" fill="${stampColor}10" stroke="${stampColor}" stroke-width="1" />
+        <g transform="translate(100, 84) scale(0.9)" text-anchor="middle" fill="${safeColor}">
+          <circle cx="0" cy="0" r="16" fill="${safeColor}10" stroke="${safeColor}" stroke-width="1" />
           <text y="5" font-size="14" font-weight="bold" text-anchor="middle">👑</text>
         </g>
         
         <!-- Status Box -->
-        <rect x="52" y="108" width="96" height="20" rx="4" fill="${stampColor}" />
+        <rect x="52" y="108" width="96" height="20" rx="4" fill="${safeColor}" />
         <text x="100" y="122" font-family="Arial, sans-serif" font-size="10" font-weight="900" fill="#ffffff" text-anchor="middle" letter-spacing="1">
-          ${stampStatusText}
+          ${safeStatusText}
         </text>
         
-        <text x="100" y="142" font-family="monospace" font-size="7" font-weight="bold" fill="${stampColor}" text-anchor="middle">
-          ${currentEntityDetails.regNo}
+        <text x="100" y="142" font-family="monospace" font-size="7" font-weight="bold" fill="${safeColor}" text-anchor="middle">
+          ${safeRegNo}
         </text>
       </svg>
     `;
@@ -1144,9 +1156,10 @@ export const DigitalSignatureStudio: React.FC<DigitalSignatureStudioProps> = ({
                     className="w-28 h-28 object-contain drop-shadow-md select-none pointer-events-none"
                   />
                 ) : (
-                  <div
-                    dangerouslySetInnerHTML={{ __html: getRenderedSealSvgString() }}
-                    className="w-28 h-28 drop-shadow-md select-none pointer-events-none"
+                  <img
+                    src={getSealDataUrl()}
+                    alt="Official Seal"
+                    className="w-28 h-28 object-contain drop-shadow-md select-none pointer-events-none"
                   />
                 )}
 

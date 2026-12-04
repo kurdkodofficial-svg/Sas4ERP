@@ -472,10 +472,35 @@ interface ERPContextType {
       requestedBy: string;
       status: string;
     }[];
+    modules?: Record<string, unknown[]>;
+    replaceAll?: boolean;
   }) => void;
 }
 
 const ERPContext = createContext<ERPContextType | undefined>(undefined);
+
+function safeReadStorage<T>(key: string, fallback: T): T {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const saved = localStorage.getItem(key);
+    if (saved === null) return fallback;
+    const parsed = JSON.parse(saved);
+    if (Array.isArray(fallback) && !Array.isArray(parsed)) return fallback;
+    return parsed as T;
+  } catch (err) {
+    console.warn(`[ERPContext] Ignored corrupted storage key "${key}"`, err);
+    return fallback;
+  }
+}
+
+function safeWriteStorage(key: string, value: unknown): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    console.warn(`[ERPContext] Failed to persist storage key "${key}"`, err);
+  }
+}
 
 export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Load saved state or default
@@ -533,18 +558,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   // Electronic Signature & Seal State
-  const [signatureProfiles, setSignatureProfiles] = useState<ExecutiveSignatureProfile[]>(() => {
-    const saved = localStorage.getItem('sas4erp_signatures');
-    return saved ? JSON.parse(saved) : initialSignatureProfiles;
-  });
+  const [signatureProfiles, setSignatureProfiles] = useState<ExecutiveSignatureProfile[]>(() =>
+    safeReadStorage('sas4erp_signatures', initialSignatureProfiles)
+  );
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [signatureTargetPoId, setSignatureTargetPoId] = useState<string | null>(null);
 
   // Hardware Printer Connectivity State
-  const [printerDevices, setPrinterDevices] = useState<PrinterDeviceConfig[]>(() => {
-    const saved = localStorage.getItem('sas4erp_printers');
-    return saved ? JSON.parse(saved) : initialPrinterDevices;
-  });
+  const [printerDevices, setPrinterDevices] = useState<PrinterDeviceConfig[]>(() =>
+    safeReadStorage('sas4erp_printers', initialPrinterDevices)
+  );
   const [isPrinterModalOpen, setIsPrinterModalOpen] = useState(false);
   const [printPreviewPO, setPrintPreviewPO] = useState<PurchaseOrder | null>(null);
 
@@ -678,21 +701,18 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  const [companies, setCompanies] = useState<Company[]>(() => {
-    const saved = localStorage.getItem('sas4erp_companies');
-    return saved ? JSON.parse(saved) : initialCompanies;
-  });
+  const [companies, setCompanies] = useState<Company[]>(() =>
+    safeReadStorage('sas4erp_companies', initialCompanies)
+  );
 
-  const [generalManagers, setGeneralManagers] = useState<GeneralManagerProfile[]>(() => {
-    const saved = localStorage.getItem('sas4erp_general_managers');
-    return saved ? JSON.parse(saved) : initialGeneralManagers;
-  });
+  const [generalManagers, setGeneralManagers] = useState<GeneralManagerProfile[]>(() =>
+    safeReadStorage('sas4erp_general_managers', initialGeneralManagers)
+  );
 
   const [selectedGmId, setSelectedGmId] = useState<string | null>(null);
 
   const [projects, setProjects] = useState<Project[]>(() => {
-    const saved = localStorage.getItem('sas4erp_projects');
-    const loaded: Project[] = saved ? JSON.parse(saved) : initialProjects;
+    const loaded: Project[] = safeReadStorage('sas4erp_projects', initialProjects);
     return loaded.map(p => {
       const spentUSD = (p.id === 'proj-107' && p.spentUSD < 6880000) ? 6880000 : p.spentUSD;
       return {
@@ -795,10 +815,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return initialIntercompanyInvoices;
   });
 
-  const [isConsolidationEnabled, setIsConsolidationEnabled] = useState<boolean>(() => {
-    const saved = localStorage.getItem('sas4erp_consolidation_enabled');
-    return saved !== null ? JSON.parse(saved) : true;
-  });
+  const [isConsolidationEnabled, setIsConsolidationEnabled] = useState<boolean>(() =>
+    safeReadStorage('sas4erp_consolidation_enabled', true)
+  );
 
   const consolidationSummary: ConsolidationSummary = useMemo(() => {
     return ConsolidationEngine.computeConsolidation(
@@ -988,14 +1007,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   });
 
-  const [gateLogs, setGateLogs] = useState<GateEntryLog[]>(() => {
-    const saved = localStorage.getItem('sas4erp_gate_logs');
-    return saved ? JSON.parse(saved) : initialGateLogs;
-  });
+  const [gateLogs, setGateLogs] = useState<GateEntryLog[]>(() =>
+    safeReadStorage('sas4erp_gate_logs', initialGateLogs)
+  );
 
   const [foreignWorkers, setForeignWorkers] = useState<ForeignWorker[]>(() => {
-    const saved = localStorage.getItem('sas4erp_foreign_workers');
-    const list: ForeignWorker[] = saved ? JSON.parse(saved) : initialForeignWorkers;
+    const list: ForeignWorker[] = safeReadStorage('sas4erp_foreign_workers', initialForeignWorkers);
     // Calculate dynamic daysRemaining and auto-update visaStatus
     const today = new Date();
     return list.map(w => {
@@ -1019,18 +1036,31 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   });
 
-  const [projectReports, setProjectReports] = useState<ProjectPeriodicReport[]>(() => {
-    const saved = localStorage.getItem('sas4erp_project_reports');
-    return saved ? JSON.parse(saved) : initialProjectReports;
-  });
+  const [projectReports, setProjectReports] = useState<ProjectPeriodicReport[]>(() =>
+    safeReadStorage('sas4erp_project_reports', initialProjectReports)
+  );
 
-  const [camps, setCamps] = useState<AccommodationCamp[]>(initialCamps);
-  const [hseLogs, setHseLogs] = useState<HseIncidentSafety[]>(initialHseLogs);
-  const [technicalEquipments, setTechnicalEquipments] = useState<TechnicalMaintenance[]>(initialTechnicalEquipments);
-  const [correspondence, setCorrespondence] = useState<CorrespondenceLetter[]>(initialCorrespondence);
-  const [warehouseItems, setWarehouseItems] = useState<WarehouseItem[]>(initialWarehouseItems);
-  const [financeLedgers, setFinanceLedgers] = useState<FinanceLedgerEntry[]>(initialFinanceLedgers);
-  const [virtualMeetings, setVirtualMeetings] = useState<VirtualMeeting[]>(initialVirtualMeetings);
+  const [camps, setCamps] = useState<AccommodationCamp[]>(() =>
+    safeReadStorage('sas4erp_camps', initialCamps)
+  );
+  const [hseLogs, setHseLogs] = useState<HseIncidentSafety[]>(() =>
+    safeReadStorage('sas4erp_hse_logs', initialHseLogs)
+  );
+  const [technicalEquipments, setTechnicalEquipments] = useState<TechnicalMaintenance[]>(() =>
+    safeReadStorage('sas4erp_technical_equipments', initialTechnicalEquipments)
+  );
+  const [correspondence, setCorrespondence] = useState<CorrespondenceLetter[]>(() =>
+    safeReadStorage('sas4erp_correspondence', initialCorrespondence)
+  );
+  const [warehouseItems, setWarehouseItems] = useState<WarehouseItem[]>(() =>
+    safeReadStorage('sas4erp_warehouse_items', initialWarehouseItems)
+  );
+  const [financeLedgers, setFinanceLedgers] = useState<FinanceLedgerEntry[]>(() =>
+    safeReadStorage('sas4erp_finance_ledgers', initialFinanceLedgers)
+  );
+  const [virtualMeetings, setVirtualMeetings] = useState<VirtualMeeting[]>(() =>
+    safeReadStorage('sas4erp_virtual_meetings', initialVirtualMeetings)
+  );
   const [notifications, setNotifications] = useState<AppNotification[]>(initialNotifications);
 
   const addNotification = useCallback((notif: Omit<AppNotification, 'id' | 'timestamp' | 'isRead'>) => {
@@ -1042,40 +1072,45 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setNotifications(prev => [newNotif, ...prev]);
   }, []);
-  const [dispatchShipments, setDispatchShipments] = useState<DispatchShipment[]>(initialDispatchShipments);
-  const [itAssets, setItAssets] = useState<ItSystemAsset[]>(initialItAssets);
-  const [employees, setEmployees] = useState<Employee[]>(initialEmployees);
+  const [dispatchShipments, setDispatchShipments] = useState<DispatchShipment[]>(() =>
+    safeReadStorage('sas4erp_dispatch_shipments', initialDispatchShipments)
+  );
+  const [itAssets, setItAssets] = useState<ItSystemAsset[]>(() =>
+    safeReadStorage('sas4erp_it_assets', initialItAssets)
+  );
+  const [employees, setEmployees] = useState<Employee[]>(() =>
+    safeReadStorage('sas4erp_employees', initialEmployees)
+  );
 
   // Machine Learning Anomaly Detection States
-  const [anomalyAlerts, setAnomalyAlerts] = useState<MLAnomalyAlert[]>(() => {
-    const saved = localStorage.getItem('sas4erp_anomaly_alerts');
-    return saved ? JSON.parse(saved) : initialMLAnomalyAlerts;
-  });
-  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => {
-    const saved = localStorage.getItem('sas4erp_attendance_records');
-    return saved ? JSON.parse(saved) : initialAttendanceRecords;
-  });
-  const [anomalyStats, setAnomalyStats] = useState<AnomalyEngineStats>(() => {
-    const saved = localStorage.getItem('sas4erp_anomaly_stats');
-    return saved ? JSON.parse(saved) : initialAnomalyEngineStats;
-  });
+  const [anomalyAlerts, setAnomalyAlerts] = useState<MLAnomalyAlert[]>(() =>
+    safeReadStorage('sas4erp_anomaly_alerts', initialMLAnomalyAlerts)
+  );
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() =>
+    safeReadStorage('sas4erp_attendance_records', initialAttendanceRecords)
+  );
+  const [anomalyStats, setAnomalyStats] = useState<AnomalyEngineStats>(() =>
+    safeReadStorage('sas4erp_anomaly_stats', initialAnomalyEngineStats)
+  );
   const [mlSensitivity, setMlSensitivity] = useState<MLSensitivityLevel>('STANDARD');
   const [isRealTimeMlActive, setIsRealTimeMlActive] = useState<boolean>(true);
 
-  const [directMessages, setDirectMessages] = useState<DirectMessage[]>([
-    {
-      id: 'dm-1',
-      senderId: 'user-owner',
-      senderName: 'خاوەنی هۆلدینگ (Holding Owner)',
-      senderRole: 'HOLDING_OWNER',
-      receiverId: 'user-gm-1',
-      receiverName: 'بەڕێوەبەری گشتی (GM)',
-      timestamp: 'Today, 09:00',
-      messageText: 'سەرجەم کارەکان لەسەر سیستەمی هۆلدینگ بەستراونەتەوە، تکایە ڕاپۆرتی ڕۆژانە بنێرن.',
-      originalLanguage: 'ku',
-      priority: 'HOLDING_DIRECTIVE',
-    }
-  ]);
+  const [directMessages, setDirectMessages] = useState<DirectMessage[]>(() =>
+    safeReadStorage<DirectMessage[]>('sas4erp_direct_messages', [
+      {
+        id: 'dm-1',
+        senderId: 'user-owner',
+        senderName: 'خاوەنی هۆلدینگ (Holding Owner)',
+        senderRole: 'HOLDING_OWNER',
+        receiverId: 'user-gm-1',
+        receiverName: 'بەڕێوەبەری گشتی (GM)',
+        timestamp: 'Today, 09:00',
+        messageText: 'سەرجەم کارەکان لەسەر سیستەمی هۆلدینگ بەستراونەتەوە، تکایە ڕاپۆرتی ڕۆژانە بنێرن.',
+        originalLanguage: 'ku',
+        priority: 'HOLDING_DIRECTIVE',
+      }
+    ])
+  );
 
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | 'ALL'>('ALL');
   const [selectedProjectId, setSelectedProjectId] = useState<string | 'ALL'>('ALL');
@@ -1472,6 +1507,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requestedBy: string;
         status: string;
       }[];
+      modules?: Record<string, unknown[]>;
+      replaceAll?: boolean;
     }) => {
       if (snapshot.holding && typeof snapshot.holding === 'object') {
         setHolding((prev) => ({
@@ -1493,7 +1530,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       }
 
-      if (Array.isArray(snapshot.companies) && snapshot.companies.length > 0) {
+      if (Array.isArray(snapshot.companies) && (snapshot.replaceAll || snapshot.companies.length > 0)) {
         setCompanies((prev) => {
           const prevMap = new Map<string, Company>(prev.map((c) => [c.id, c]));
           return snapshot.companies!.map((remote) => {
@@ -1541,7 +1578,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
-      if (Array.isArray(snapshot.projects) && snapshot.projects.length > 0) {
+      if (Array.isArray(snapshot.projects) && (snapshot.replaceAll || snapshot.projects.length > 0)) {
         setProjects((prev) => {
           const prevMap = new Map<string, Project>(prev.map((p) => [p.id, p]));
           return snapshot.projects!.map((remote) => {
@@ -1589,7 +1626,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
-      if (Array.isArray(snapshot.purchaseOrders) && snapshot.purchaseOrders.length > 0) {
+      if (Array.isArray(snapshot.purchaseOrders) && (snapshot.replaceAll || snapshot.purchaseOrders.length > 0)) {
         setPurchaseOrders((prev) => {
           const prevMap = new Map<string, PurchaseOrder>(prev.map((po) => [po.id, po]));
           const updatedIds = new Set<string>();
@@ -1623,9 +1660,58 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               status: (remote.status as POStatus) || 'PENDING_OWNER_APPROVAL',
             } as PurchaseOrder;
           });
+          if (snapshot.replaceAll) {
+            return mergedRemote;
+          }
           const localOnly = prev.filter((po) => !updatedIds.has(po.id));
           return [...mergedRemote, ...localOnly];
         });
+      }
+
+      // Hydrate all 16 isolated operational ERP modules from PostgreSQL
+      const remoteMods = snapshot.modules;
+      if (remoteMods && typeof remoteMods === 'object') {
+        const applyMod = <T,>(key: string, setter: React.Dispatch<React.SetStateAction<T[]>>) => {
+          if (Array.isArray(remoteMods[key])) {
+            setter(remoteMods[key] as T[]);
+          } else if (snapshot.replaceAll) {
+            setter([]);
+          }
+        };
+
+        applyMod<FinanceLedgerEntry>('financeLedgers', setFinanceLedgers);
+        applyMod<WarehouseItem>('warehouseItems', setWarehouseItems);
+        applyMod<GateEntryLog>('gateLogs', setGateLogs);
+        applyMod<ForeignWorker>('foreignWorkers', setForeignWorkers);
+        applyMod<Employee>('employees', setEmployees);
+        applyMod<AccommodationCamp>('camps', setCamps);
+        applyMod<HseIncidentSafety>('hseLogs', setHseLogs);
+        applyMod<TechnicalMaintenance>('technicalEquipments', setTechnicalEquipments);
+        applyMod<CorrespondenceLetter>('correspondence', setCorrespondence);
+        applyMod<DispatchShipment>('dispatchShipments', setDispatchShipments);
+        applyMod<ProjectPeriodicReport>('projectReports', setProjectReports);
+        applyMod<VirtualMeeting>('virtualMeetings', setVirtualMeetings);
+        applyMod<ItSystemAsset>('itAssets', setItAssets);
+        applyMod<GeneralManagerProfile>('generalManagers', setGeneralManagers);
+        applyMod<IntercompanyInvoice>('intercompanyInvoices', setIntercompanyInvoices);
+        applyMod<DirectMessage>('directMessages', setDirectMessages);
+      } else if (snapshot.replaceAll) {
+        setFinanceLedgers([]);
+        setWarehouseItems([]);
+        setGateLogs([]);
+        setForeignWorkers([]);
+        setEmployees([]);
+        setCamps([]);
+        setHseLogs([]);
+        setTechnicalEquipments([]);
+        setCorrespondence([]);
+        setDispatchShipments([]);
+        setProjectReports([]);
+        setVirtualMeetings([]);
+        setItAssets([]);
+        setGeneralManagers([]);
+        setIntercompanyInvoices([]);
+        setDirectMessages([]);
       }
     },
     []
@@ -1688,46 +1774,29 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     projectReports,
   ]);
 
-  // Persist key state
-  useEffect(() => {
-    localStorage.setItem('sas4erp_holding', JSON.stringify(holding));
-  }, [holding]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_companies', JSON.stringify(companies));
-  }, [companies]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_general_managers', JSON.stringify(generalManagers));
-  }, [generalManagers]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_projects', JSON.stringify(projects));
-  }, [projects]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_pos', JSON.stringify(purchaseOrders));
-  }, [purchaseOrders]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_foreign_workers', JSON.stringify(foreignWorkers));
-  }, [foreignWorkers]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_project_reports', JSON.stringify(projectReports));
-  }, [projectReports]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_anomaly_alerts', JSON.stringify(anomalyAlerts));
-  }, [anomalyAlerts]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_attendance_records', JSON.stringify(attendanceRecords));
-  }, [attendanceRecords]);
-
-  useEffect(() => {
-    localStorage.setItem('sas4erp_anomaly_stats', JSON.stringify(anomalyStats));
-  }, [anomalyStats]);
+  // Persist key state safely (quota-protected & full module coverage)
+  useEffect(() => { safeWriteStorage('sas4erp_holding', holding); }, [holding]);
+  useEffect(() => { safeWriteStorage('sas4erp_companies', companies); }, [companies]);
+  useEffect(() => { safeWriteStorage('sas4erp_general_managers', generalManagers); }, [generalManagers]);
+  useEffect(() => { safeWriteStorage('sas4erp_projects', projects); }, [projects]);
+  useEffect(() => { safeWriteStorage('sas4erp_pos', purchaseOrders); }, [purchaseOrders]);
+  useEffect(() => { safeWriteStorage('sas4erp_gate_logs', gateLogs); }, [gateLogs]);
+  useEffect(() => { safeWriteStorage('sas4erp_foreign_workers', foreignWorkers); }, [foreignWorkers]);
+  useEffect(() => { safeWriteStorage('sas4erp_project_reports', projectReports); }, [projectReports]);
+  useEffect(() => { safeWriteStorage('sas4erp_camps', camps); }, [camps]);
+  useEffect(() => { safeWriteStorage('sas4erp_hse_logs', hseLogs); }, [hseLogs]);
+  useEffect(() => { safeWriteStorage('sas4erp_technical_equipments', technicalEquipments); }, [technicalEquipments]);
+  useEffect(() => { safeWriteStorage('sas4erp_correspondence', correspondence); }, [correspondence]);
+  useEffect(() => { safeWriteStorage('sas4erp_warehouse_items', warehouseItems); }, [warehouseItems]);
+  useEffect(() => { safeWriteStorage('sas4erp_finance_ledgers', financeLedgers); }, [financeLedgers]);
+  useEffect(() => { safeWriteStorage('sas4erp_virtual_meetings', virtualMeetings); }, [virtualMeetings]);
+  useEffect(() => { safeWriteStorage('sas4erp_dispatch_shipments', dispatchShipments); }, [dispatchShipments]);
+  useEffect(() => { safeWriteStorage('sas4erp_it_assets', itAssets); }, [itAssets]);
+  useEffect(() => { safeWriteStorage('sas4erp_employees', employees); }, [employees]);
+  useEffect(() => { safeWriteStorage('sas4erp_direct_messages', directMessages); }, [directMessages]);
+  useEffect(() => { safeWriteStorage('sas4erp_anomaly_alerts', anomalyAlerts); }, [anomalyAlerts]);
+  useEffect(() => { safeWriteStorage('sas4erp_attendance_records', attendanceRecords); }, [attendanceRecords]);
+  useEffect(() => { safeWriteStorage('sas4erp_anomaly_stats', anomalyStats); }, [anomalyStats]);
 
   // Holding Local Mesh Network Synchronization Listener
   useEffect(() => {

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   LayoutDashboard,
   Building2,
@@ -47,6 +48,7 @@ export const Sidebar: React.FC = () => {
     systemLicense
   } = useERP();
   const { t, language, isRtl } = useLanguage();
+  const prefersReducedMotion = useReducedMotion();
 
   const isMasterVendorOwner = checkIsMasterVendorOwner(currentUser);
   const canManageHolding = checkIsHoldingOrItAdmin(currentUser);
@@ -226,12 +228,12 @@ export const Sidebar: React.FC = () => {
           isMobileMenuOpen ? 'translate-x-0 w-68' : (isRtl ? 'translate-x-full md:translate-x-0' : '-translate-x-full md:translate-x-0')
         } ${
           isCollapsed ? 'md:w-16' : 'md:w-64'
-        } bg-white border-e border-slate-200 flex flex-col shrink-0 h-[calc(100vh-60px)] overflow-y-auto transition-all duration-200 ease-out z-50 md:z-30`}
+        } bg-[var(--skiper-rail)] border-e border-black/[0.07] flex flex-col shrink-0 h-[calc(100vh-60px)] overflow-y-auto transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] z-50 md:z-30`}
       >
-        {/* Minimal Sidebar Top Strip */}
-        <div className={`px-3 h-11 border-b border-slate-100 flex items-center shrink-0 ${isCollapsed ? 'justify-center' : 'justify-between'}`}>
+        {/* Minimal Skiper Studio Rail Top Strip */}
+        <div className={`px-3 h-11 border-b border-black/[0.06] flex items-center shrink-0 ${isCollapsed ? 'justify-center' : 'justify-between'}`}>
           {!isCollapsed && (
-            <span className="text-[11px] font-semibold text-slate-400">
+            <span className="text-[11px] font-semibold text-neutral-500">
               {getUIText(language, { en: 'Workspace', ku: 'بەشەکانی سیستەم', ar: 'أقسام النظام' })}
             </span>
           )}
@@ -239,7 +241,7 @@ export const Sidebar: React.FC = () => {
           <div className="flex items-center gap-1">
             <button
               onClick={() => setIsMobileMenuOpen(false)}
-              className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-900 md:hidden cursor-pointer"
+              className="p-1.5 rounded-lg hover:bg-black/[0.05] text-neutral-500 hover:text-neutral-900 md:hidden cursor-pointer transition"
               title="Close menu"
             >
               <X className="w-4 h-4" />
@@ -247,7 +249,7 @@ export const Sidebar: React.FC = () => {
 
             <button
               onClick={toggleCollapsed}
-              className="hidden md:flex p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition cursor-pointer"
+              className="hidden md:flex p-1.5 rounded-lg hover:bg-black/[0.05] text-neutral-500 hover:text-neutral-900 transition cursor-pointer"
               title={isCollapsed ? (isRtl ? 'فراوانکردنی مێنیو' : 'Expand Sidebar') : (isRtl ? 'بچووککردنەوەی مێنیو' : 'Collapse Sidebar')}
             >
               {isCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
@@ -255,12 +257,12 @@ export const Sidebar: React.FC = () => {
           </div>
         </div>
 
-        {/* Navigation Groups */}
+        {/* Navigation Groups with Skiper Spring Sliding Active Indicator */}
         <nav className={`${isCollapsed ? 'p-2' : 'p-3'} space-y-5 flex-1`}>
           {visibleNavGroups.map((group, idx) => (
             <div key={idx} className="space-y-1">
               {!isCollapsed && (
-                <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400">
+                <div className="px-2.5 pb-1 text-[11px] font-semibold text-neutral-500">
                   {group.groupTitle}
                 </div>
               )}
@@ -279,25 +281,38 @@ export const Sidebar: React.FC = () => {
                       title={isCollapsed ? item.label : undefined}
                       className={`w-full flex items-center ${
                         isCollapsed ? 'justify-center p-2.5' : 'justify-between px-2.5 py-2'
-                      } rounded-lg text-[13px] transition-colors cursor-pointer relative ${
+                      } rounded-xl text-[13px] transition-colors cursor-pointer relative active:scale-[0.985] ${
                         isActive
-                          ? 'bg-slate-900 text-white font-semibold'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 font-medium'
+                          ? 'text-white font-semibold'
+                          : 'text-neutral-600 hover:text-neutral-950 hover:bg-black/[0.04] font-medium'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+                      {isActive && (
+                        <motion.span
+                          layoutId="skiper-sidebar-active-pill"
+                          transition={
+                            prefersReducedMotion
+                              ? { duration: 0 }
+                              : { type: 'spring', stiffness: 460, damping: 35, mass: 0.7 }
+                          }
+                          className="absolute inset-0 rounded-xl bg-[#141416] shadow-[0_2px_8px_-2px_rgba(0,0,0,0.22)]"
+                          aria-hidden="true"
+                        />
+                      )}
+
+                      <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+                        <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-neutral-500'}`} />
                         {!isCollapsed && <span className="truncate">{item.label}</span>}
                       </div>
 
                       {item.count !== null && item.count > 0 && !isCollapsed && (
                         <span
-                          className={`text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
+                          className={`relative z-10 text-[11px] font-mono tabular-nums font-semibold shrink-0 ${
                             isActive
-                              ? 'text-slate-300'
+                              ? 'text-neutral-300'
                               : item.isAlert
                               ? 'text-rose-600'
-                              : 'text-slate-500'
+                              : 'text-neutral-500'
                           }`}
                         >
                           {item.count}
@@ -312,7 +327,7 @@ export const Sidebar: React.FC = () => {
         </nav>
 
         {/* Clean Minimal Footer Utilities */}
-        <div className={`border-t border-slate-100 ${isCollapsed ? 'p-2' : 'p-3'} space-y-1 shrink-0`}>
+        <div className={`border-t border-black/[0.06] ${isCollapsed ? 'p-2' : 'p-3'} space-y-1 shrink-0`}>
           {canSeeManagerFile && (
             <button
               onClick={() => {
@@ -323,9 +338,9 @@ export const Sidebar: React.FC = () => {
               title={language === 'ku' ? 'فایلی بەڕێوەبەر (Word/PDF)' : 'Manager File (Word/PDF)'}
               className={`w-full flex items-center ${
                 isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-2.5 py-2'
-              } rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 transition cursor-pointer`}
+              } rounded-xl text-xs font-medium text-neutral-600 hover:text-neutral-950 hover:bg-black/[0.04] transition cursor-pointer`}
             >
-              <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+              <FileText className="w-4 h-4 text-neutral-500 shrink-0" />
               {!isCollapsed && (
                 <span className="truncate">
                   {language === 'ku' ? 'فایلی بەڕێوەبەر (Word/PDF)' : 'Manager Dossier'}
@@ -343,10 +358,10 @@ export const Sidebar: React.FC = () => {
             title={language === 'ku' ? 'ڕەوشی لایسنس' : 'License Status'}
             className={`w-full flex items-center ${
               isCollapsed ? 'justify-center p-2' : 'justify-between px-2.5 py-2'
-            } rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 transition cursor-pointer`}
+            } rounded-xl text-xs font-medium text-neutral-600 hover:text-neutral-950 hover:bg-black/[0.04] transition cursor-pointer`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <Key className="w-4 h-4 text-slate-400 shrink-0" />
+              <Key className="w-4 h-4 text-neutral-500 shrink-0" />
               {!isCollapsed && (
                 <span className="truncate">
                   {isMasterVendorOwner
@@ -359,7 +374,7 @@ export const Sidebar: React.FC = () => {
               <span className={`text-[11px] font-mono tabular-nums ${
                 systemLicense?.licenseType === 'EXPIRED'
                   ? 'text-rose-600 font-semibold'
-                  : 'text-slate-400'
+                  : 'text-neutral-500'
               }`}>
                 {systemLicense?.isPerpetual
                   ? 'VIP'

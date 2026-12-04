@@ -61,6 +61,12 @@ import { MLAnomalyMonitorWidget } from './dashboard/MLAnomalyMonitorWidget';
 import { ExecutiveStickyNoteWidget } from './dashboard/ExecutiveStickyNoteWidget';
 import { HoldingMeshSyncHubModal } from './dashboard/HoldingMeshSyncHubModal';
 import { BranchProjectOperationalPortal } from './dashboard/BranchProjectOperationalPortal';
+import {
+  SkiperSegmentedTabs,
+  SkiperSpotlightCard,
+  SkiperMetricValue,
+  SkiperTextRoll
+} from './ui/skiper';
 
 export const HoldingOwnerDashboard: React.FC = () => {
   const {
@@ -658,46 +664,48 @@ export const HoldingOwnerDashboard: React.FC = () => {
       ar: 'تحديد اسم المجموعة القابضة'
     });
 
-  const remainingTrialDays = getRemainingTrialDays(systemLicense);
+  const remainingTrialDays = getRemainingTrialDays(systemLicense?.expiresAt || '');
   const licenseStatusText =
-    systemLicense.licenseType === 'LIFETIME'
+    systemLicense.isPerpetual || systemLicense.licenseType === 'VIP_OWNER_GIFT'
       ? getUIText(language, { en: 'Enterprise Lifetime', ku: 'مۆڵەتی هەمیشەیی', ar: 'ترخيص دائم' })
-      : systemLicense.licenseType === 'MONTHLY'
+      : systemLicense.licenseType === 'COMMERCIAL_ACTIVE'
         ? getUIText(language, { en: 'Active Subscription', ku: 'مۆڵەتی چالاک', ar: 'اشتراك نشط' })
-        : getUIText(language, {
-            en: `Trial (${remainingTrialDays}d left)`,
-            ku: `تاقیکردنەوە (${remainingTrialDays} ڕۆژ ماوە)`,
-            ar: `تجريبي (${remainingTrialDays} يوم)`
-          });
+        : systemLicense.licenseType === 'EXPIRED'
+          ? getUIText(language, { en: 'License Expired', ku: 'مۆڵەت بەسەرچووە', ar: 'الترخيص منتهي' })
+          : getUIText(language, {
+              en: `Trial (${remainingTrialDays}d left)`,
+              ku: `تاقیکردنەوە (${remainingTrialDays} ڕۆژ ماوە)`,
+              ar: `تجريبي (${remainingTrialDays} يوم)`
+            });
 
   const isIdentityIncomplete = !holding.name?.trim() || !holding.chairmanName?.trim();
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
-      {/* Calm Executive Header */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
+      {/* Skiper Studio Executive Header */}
+      <div className="bg-white border border-black/[0.08] rounded-2xl p-5 sm:p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-4 min-w-0">
             {holding.logoUrl ? (
               <img
                 src={holding.logoUrl}
                 alt={holdingDisplayName}
-                className="w-12 h-12 rounded-xl object-contain bg-slate-50 border border-slate-200 p-1.5 shrink-0"
+                className="w-12 h-12 rounded-xl object-contain bg-neutral-50 border border-black/[0.08] p-1.5 shrink-0"
               />
             ) : (
-              <div className="w-12 h-12 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-lg shrink-0">
+              <div className="w-12 h-12 rounded-xl bg-[#141416] text-white flex items-center justify-center font-bold text-lg shrink-0">
                 {(holding.name || 'S').charAt(0).toUpperCase()}
               </div>
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
+                <h1 className="text-xl sm:text-2xl font-bold text-neutral-950 tracking-tight truncate">
                   {holdingDisplayName}
                 </h1>
                 <button
                   type="button"
                   onClick={() => setIsHoldingSetupOpen(true)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                  className="p-1.5 rounded-xl text-neutral-400 hover:text-neutral-900 hover:bg-black/[0.05] transition cursor-pointer"
                   title={getUIText(language, {
                     en: 'Edit Holding Profile',
                     ku: 'دەستکاریکردنی زانیاری هۆڵدینگ',
@@ -707,7 +715,7 @@ export const HoldingOwnerDashboard: React.FC = () => {
                   <Edit3 className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-xs text-slate-500 mt-1">
+              <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-xs text-neutral-500 mt-1">
                 <span>
                   {holding.chairmanName ||
                     getUIText(language, {
@@ -718,15 +726,15 @@ export const HoldingOwnerDashboard: React.FC = () => {
                 </span>
                 {holding.legalRegistration && (
                   <>
-                    <span className="text-slate-300">·</span>
-                    <span className="font-mono text-slate-600">{holding.legalRegistration}</span>
+                    <span className="text-neutral-300">·</span>
+                    <span className="font-mono text-neutral-600">{holding.legalRegistration}</span>
                   </>
                 )}
-                <span className="text-slate-300">·</span>
+                <span className="text-neutral-300">·</span>
                 <span className="tabular-nums">
                   {companies.length} {t('subsidiaryCompanies')}
                 </span>
-                <span className="text-slate-300">·</span>
+                <span className="text-neutral-300">·</span>
                 <span className="tabular-nums">
                   {projects.length} {getUIText(language, { en: 'projects', ku: 'پڕۆژە', ar: 'مشاريع' })}
                 </span>
@@ -738,9 +746,9 @@ export const HoldingOwnerDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsConfigModalOpen(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-neutral-50 text-neutral-700 border border-black/[0.08] transition cursor-pointer whitespace-nowrap shrink-0 active:scale-[0.98]"
             >
-              <Sliders className="w-3.5 h-3.5 text-slate-500" />
+              <Sliders className="w-3.5 h-3.5 text-neutral-500" />
               <span>
                 {getUIText(language, {
                   en: 'Customize Layout',
@@ -753,32 +761,32 @@ export const HoldingOwnerDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab(pendingPOs.length > 0 ? 'owner-approvals' : 'companies-projects')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white transition cursor-pointer"
+              className="group inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-[#141416] hover:bg-[#27272A] text-white transition cursor-pointer whitespace-nowrap shrink-0 active:scale-[0.98]"
             >
               {pendingPOs.length > 0 ? (
                 <>
                   <Crown className="w-3.5 h-3.5 text-amber-400" />
-                  <span>
+                  <SkiperTextRoll>
                     {getUIText(language, {
                       en: 'Review Approvals',
                       ku: 'پەسەندکردنەکان',
                       ar: 'مراجعة الموافقات'
                     })}
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono text-[11px] tabular-nums">
+                  </SkiperTextRoll>
+                  <span className="px-1.5 py-0.5 rounded-md bg-white/15 text-white font-mono text-[11px] tabular-nums">
                     {pendingPOs.length}
                   </span>
                 </>
               ) : (
                 <>
                   <Building2 className="w-3.5 h-3.5" />
-                  <span>
+                  <SkiperTextRoll>
                     {getUIText(language, {
                       en: 'Companies & Projects',
                       ku: 'کۆمپانیا و پڕۆژەکان',
                       ar: 'الشركات والمشاريع'
                     })}
-                  </span>
+                  </SkiperTextRoll>
                 </>
               )}
             </button>
@@ -862,38 +870,26 @@ export const HoldingOwnerDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Segmented Focus Presets, Company Scope & Currency Switcher */}
-      <div className="bg-white border border-slate-200 rounded-xl p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="inline-flex items-center bg-slate-100 p-1 rounded-lg flex-wrap gap-0.5">
-          {(
-            [
-              { id: 'ALL', label: getUIText(language, { en: 'Overview', ku: 'پوختەی گشتی', ar: 'نظرة عامة' }) },
-              { id: 'FINANCE', label: getUIText(language, { en: 'Finance', ku: 'دارایی', ar: 'المالية' }) },
-              { id: 'PROJECTS', label: getUIText(language, { en: 'Projects', ku: 'پڕۆژەکان', ar: 'المشاريع' }) },
-              { id: 'RISK', label: getUIText(language, { en: 'Risk & Compliance', ku: 'مەترسی و کۆنترۆڵ', ar: 'المخاطر والامتثال' }) }
-            ] as { id: ExecutiveFocusPreset; label: string }[]
-          ).map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => handlePresetSelect(preset.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                settings.preset === preset.id
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
+      {/* Skiper Spring-Animated Focus Presets, Company Scope & Currency Switcher */}
+      <div className="bg-white border border-black/[0.08] rounded-2xl p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <SkiperSegmentedTabs<ExecutiveFocusPreset>
+          layoutId="skiper-dashboard-preset-tabs"
+          value={settings.preset}
+          onChange={handlePresetSelect}
+          options={[
+            { id: 'ALL', label: getUIText(language, { en: 'Overview', ku: 'پوختەی گشتی', ar: 'نظرة عامة' }) },
+            { id: 'FINANCE', label: getUIText(language, { en: 'Finance', ku: 'دارایی', ar: 'المالية' }) },
+            { id: 'PROJECTS', label: getUIText(language, { en: 'Projects', ku: 'پڕۆژەکان', ar: 'المشاريع' }) },
+            { id: 'RISK', label: getUIText(language, { en: 'Risk & Compliance', ku: 'مەترسی و کۆنترۆڵ', ar: 'المخاطر والامتثال' }) }
+          ]}
+        />
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <select
             value={settings.selectedCompanyFilter}
             onChange={(e) => setSettings(prev => ({ ...prev, selectedCompanyFilter: e.target.value }))}
             aria-label={getUIText(language, { en: 'Filter by company', ku: 'فلتەری کۆمپانیا', ar: 'تصفية حسب الشركة' })}
-            className="text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-slate-900/10 cursor-pointer"
+            className="text-xs font-medium text-neutral-800 bg-white border border-black/[0.08] hover:border-black/[0.18] rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 cursor-pointer transition"
           >
             <option value="ALL">
               {getUIText(language, { en: 'All Subsidiaries', ku: 'هەموو کۆمپانیاکان', ar: 'جميع الشركات التابعة' })}
@@ -905,26 +901,16 @@ export const HoldingOwnerDashboard: React.FC = () => {
             ))}
           </select>
 
-          <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => setSettings(prev => ({ ...prev, currencyDisplay: 'USD' }))}
-              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                settings.currencyDisplay === 'USD' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              USD
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettings(prev => ({ ...prev, currencyDisplay: 'IQD' }))}
-              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                settings.currencyDisplay === 'IQD' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              IQD
-            </button>
-          </div>
+          <SkiperSegmentedTabs<'USD' | 'IQD'>
+            layoutId="skiper-currency-toggle"
+            size="sm"
+            value={settings.currencyDisplay}
+            onChange={(currencyDisplay) => setSettings(prev => ({ ...prev, currencyDisplay }))}
+            options={[
+              { id: 'USD', label: 'USD' },
+              { id: 'IQD', label: 'IQD' }
+            ]}
+          />
         </div>
       </div>
 
@@ -960,28 +946,30 @@ export const HoldingOwnerDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Unified 4-Column Executive KPI Strip (Single Source of Truth — Zero Duplication) */}
+      {/* Unified 4-Column Executive KPI Strip (Skiper Spotlight Cards) */}
       {settings.preset === 'ALL' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* KPI 1: Consolidated Budget & Portfolio */}
-          <div
+          <SkiperSpotlightCard
+            tone="neutral"
             onClick={() => setActiveTab('companies-projects')}
-            className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 transition cursor-pointer group flex flex-col justify-between"
+            className="p-5 cursor-pointer group"
           >
             <div>
-              <div className="flex items-center justify-between text-slate-500 mb-3">
+              <div className="flex items-center justify-between text-neutral-500 mb-3">
                 <span className="text-xs font-medium">{t('totalBudget')}</span>
-                <Building2 className="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition" />
+                <Building2 className="w-4 h-4 text-neutral-400 group-hover:text-neutral-900 transition" />
               </div>
-              <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
-                {formatCurrency(totalHoldingBudget)}
-              </div>
-              <div className="text-xs text-slate-500 mt-1.5 tabular-nums">
+              <SkiperMetricValue
+                value={formatCurrency(totalHoldingBudget)}
+                className="text-2xl font-bold text-neutral-950 tracking-tight"
+              />
+              <div className="text-xs text-neutral-500 mt-1.5 tabular-nums">
                 {filteredCompanies.length} {t('subsidiaryCompanies')} · {filteredProjects.length}{' '}
                 {getUIText(language, { en: 'projects', ku: 'پڕۆژە', ar: 'مشاريع' })}
               </div>
             </div>
-            <div className="mt-3 pt-2.5 border-t border-slate-100">
+            <div className="mt-3 pt-2.5 border-t border-black/[0.06]">
               <SparklineChart
                 data={sparklineData.budget30d}
                 color="blue"
@@ -990,46 +978,44 @@ export const HoldingOwnerDashboard: React.FC = () => {
                 formatTooltip={(v) => formatCurrency(v)}
               />
             </div>
-          </div>
+          </SkiperSpotlightCard>
 
           {/* KPI 2: Budget Utilization */}
-          <div
+          <SkiperSpotlightCard
+            tone={highBurnProjects.length > 0 ? 'rose' : 'neutral'}
             onClick={() => setActiveTab('finance')}
-            className={`border rounded-xl p-5 transition cursor-pointer flex flex-col justify-between ${
-              highBurnProjects.length > 0
-                ? 'bg-rose-50/40 border-rose-200 hover:border-rose-300'
-                : 'bg-white border-slate-200 hover:border-slate-300'
-            }`}
+            className="p-5 cursor-pointer"
           >
             <div>
-              <div className="flex items-center justify-between text-slate-500 mb-3">
+              <div className="flex items-center justify-between text-neutral-500 mb-3">
                 <span className="text-xs font-medium">{t('budgetUtilizationKPI')}</span>
-                <TrendingUp className={`w-4 h-4 ${utilizationNumeric >= 90 ? 'text-rose-600' : 'text-slate-400'}`} />
+                <TrendingUp className={`w-4 h-4 ${utilizationNumeric >= 90 ? 'text-rose-600' : 'text-neutral-400'}`} />
               </div>
-              <div className={`text-2xl font-bold tabular-nums tracking-tight ${
-                utilizationNumeric >= 90 ? 'text-rose-700' : 'text-slate-900'
-              }`}>
-                {activeBudgetUtilizationRate}%
-              </div>
-              <div className="text-xs text-slate-500 mt-1.5 tabular-nums">
+              <SkiperMetricValue
+                value={`${activeBudgetUtilizationRate}%`}
+                className={`text-2xl font-bold tracking-tight ${
+                  utilizationNumeric >= 90 ? 'text-rose-700' : 'text-neutral-950'
+                }`}
+              />
+              <div className="text-xs text-neutral-500 mt-1.5 tabular-nums">
                 {formatCurrency(totalProjectSpent || totalHoldingSpent)} /{' '}
                 {formatCurrency(totalProjectBudget || totalHoldingBudget)}
               </div>
             </div>
-            <div className="mt-3 pt-2.5 border-t border-slate-200/60 space-y-1.5">
-              <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
+            <div className="mt-3 pt-2.5 border-t border-black/[0.06] space-y-1.5">
+              <div className="w-full bg-black/[0.06] rounded-full h-1.5 overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all duration-500 ${
                     utilizationNumeric >= 90
                       ? 'bg-rose-600'
                       : utilizationNumeric >= 75
                         ? 'bg-amber-500'
-                        : 'bg-slate-800'
+                        : 'bg-[#141416]'
                   }`}
                   style={{ width: `${Math.min(100, utilizationNumeric)}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+              <div className="flex items-center justify-between text-[11px] text-neutral-500 tabular-nums">
                 <span>{getUIText(language, { en: 'Remaining', ku: 'ماوە', ar: 'المتبقي' })}</span>
                 <span>
                   {100 - utilizationNumeric > 0
@@ -1038,34 +1024,31 @@ export const HoldingOwnerDashboard: React.FC = () => {
                 </span>
               </div>
             </div>
-          </div>
+          </SkiperSpotlightCard>
 
           {/* KPI 3: Pending Owner Approvals */}
-          <div
+          <SkiperSpotlightCard
+            tone={pendingPOs.length > 0 ? 'amber' : 'neutral'}
             onClick={() => setActiveTab('owner-approvals')}
-            className={`border rounded-xl p-5 transition cursor-pointer group flex flex-col justify-between ${
-              pendingPOs.length > 0
-                ? 'bg-amber-50/40 border-amber-200 hover:border-amber-300'
-                : 'bg-white border-slate-200 hover:border-slate-300'
-            }`}
+            className="p-5 cursor-pointer group"
           >
             <div>
-              <div className="flex items-center justify-between text-slate-500 mb-3">
+              <div className="flex items-center justify-between text-neutral-500 mb-3">
                 <span className="text-xs font-medium">{t('pendingApprovalsKPI')}</span>
-                <Crown className={`w-4 h-4 ${pendingPOs.length > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
+                <Crown className={`w-4 h-4 ${pendingPOs.length > 0 ? 'text-amber-600' : 'text-neutral-400'}`} />
               </div>
-              <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
+              <div className="text-2xl font-bold text-neutral-950 tabular-nums tracking-tight">
                 {pendingPOs.length}{' '}
-                <span className="text-sm font-medium text-slate-500">
+                <span className="text-sm font-medium text-neutral-500">
                   {getUIText(language, { en: 'POs', ku: 'داواکاری', ar: 'طلبات' })}
                 </span>
               </div>
-              <div className="text-xs text-slate-600 mt-1.5 tabular-nums font-medium">
+              <div className="text-xs text-neutral-600 mt-1.5 tabular-nums font-medium">
                 ${pendingPOsTotalUSD.toLocaleString()}{' '}
                 {getUIText(language, { en: 'pending value', ku: 'بەهای چاوەڕوانکراو', ar: 'قيمة معلقة' })}
               </div>
             </div>
-            <div className="mt-3 pt-2.5 border-t border-slate-200/60">
+            <div className="mt-3 pt-2.5 border-t border-black/[0.06]">
               <SparklineChart
                 data={sparklineData.approvals30d}
                 color="amber"
@@ -1074,34 +1057,32 @@ export const HoldingOwnerDashboard: React.FC = () => {
                 formatTooltip={(v) => `${v}`}
               />
             </div>
-          </div>
+          </SkiperSpotlightCard>
 
           {/* KPI 4: Threshold & Compliance Health */}
-          <div
+          <SkiperSpotlightCard
+            tone={highBurnProjects.length > 0 ? 'rose' : 'neutral'}
             onClick={() => setActiveTab(highBurnProjects.length > 0 ? 'companies-projects' : 'foreign-workers')}
-            className={`border rounded-xl p-5 transition cursor-pointer flex flex-col justify-between ${
-              highBurnProjects.length > 0
-                ? 'bg-rose-50/40 border-rose-200 hover:border-rose-300'
-                : 'bg-white border-slate-200 hover:border-slate-300'
-            }`}
+            className="p-5 cursor-pointer"
           >
             <div>
-              <div className="flex items-center justify-between text-slate-500 mb-3">
+              <div className="flex items-center justify-between text-neutral-500 mb-3">
                 <span className="text-xs font-medium">{t('thresholdHealthKPI')}</span>
                 <ShieldCheck className={`w-4 h-4 ${highBurnProjects.length > 0 ? 'text-rose-600' : 'text-emerald-600'}`} />
               </div>
-              <div className={`text-2xl font-bold tabular-nums tracking-tight ${
-                highBurnProjects.length > 0 ? 'text-rose-700' : 'text-emerald-700'
-              }`}>
-                {highBurnProjects.length > 0 ? `${highBurnProjects.length} ${t('atRisk')}` : t('optimalHealth')}
-              </div>
-              <div className="text-xs text-slate-500 mt-1.5 tabular-nums">
+              <SkiperMetricValue
+                value={highBurnProjects.length > 0 ? `${highBurnProjects.length} ${t('atRisk')}` : t('optimalHealth')}
+                className={`text-2xl font-bold tracking-tight ${
+                  highBurnProjects.length > 0 ? 'text-rose-700' : 'text-emerald-700'
+                }`}
+              />
+              <div className="text-xs text-neutral-500 mt-1.5 tabular-nums">
                 {totalEmployees.toLocaleString()} {getUIText(language, { en: 'staff', ku: 'کارمەند', ar: 'موظف' })} ·{' '}
                 {expiringIqamas.length}{' '}
                 {getUIText(language, { en: 'visa alerts', ku: 'ئاگاداری ڤیزا', ar: 'تنبيهات إقامة' })}
               </div>
             </div>
-            <div className="mt-3 pt-2.5 border-t border-slate-200/60">
+            <div className="mt-3 pt-2.5 border-t border-black/[0.06]">
               <SparklineChart
                 data={sparklineData.risk30d}
                 color={highBurnProjects.length > 0 ? 'rose' : 'emerald'}
@@ -1110,7 +1091,7 @@ export const HoldingOwnerDashboard: React.FC = () => {
                 formatTooltip={(v) => (v > 0 ? `${v}` : '0')}
               />
             </div>
-          </div>
+          </SkiperSpotlightCard>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1327,16 +1308,15 @@ export const HoldingOwnerDashboard: React.FC = () => {
                       {filteredCompanies.slice(0, 4).map((comp) => (
                         <div
                           key={comp.id}
-                          className="bg-slate-50/70 border border-slate-200 hover:border-slate-300 rounded-xl p-3.5 flex flex-col justify-between transition"
+                          className="bg-[var(--skiper-subtle)] border border-black/[0.08] hover:border-black/[0.16] rounded-xl p-3.5 flex flex-col justify-between transition"
                         >
                           <div>
                             <div className="flex items-center justify-between mb-1.5">
-                              <span className="text-[11px] font-mono font-semibold text-slate-600">
+                              <span className="text-[11px] font-mono font-semibold text-neutral-600">
                                 {comp.code}
                               </span>
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                             </div>
-                            <h3 className="font-semibold text-slate-900 text-xs sm:text-sm truncate">
+                            <h3 className="font-semibold text-neutral-950 text-xs sm:text-sm truncate">
                               {comp.generalManager}
                             </h3>
                             <p className="text-[11px] text-slate-500 truncate mt-0.5">
@@ -1486,7 +1466,7 @@ export const HoldingOwnerDashboard: React.FC = () => {
             {isMasterVendorOwner && (
               <button
                 type="button"
-                onClick={() => setActiveTab('license-admin')}
+                onClick={() => setActiveTab('vendor-license-hub')}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 transition cursor-pointer inline-flex items-center gap-1"
               >
                 <span>{getUIText(language, { en: 'Vendor Portal', ku: 'سیستەمی ٢', ar: 'بوابة المنصة' })}</span>

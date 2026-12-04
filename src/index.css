@@ -1,17 +1,41 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  :root,
+  [data-skiper-surface="studio"] {
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-kurdish: 'IBM Plex Sans Arabic', 'Vazirmatn', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Skiper UI — Studio Architectural Tokens */
+    --skiper-canvas: #F5F4F1;
+    --skiper-rail: #EFECE7;
+    --skiper-surface: #FFFFFF;
+    --skiper-subtle: #F7F6F3;
+    --skiper-border: rgba(20, 20, 22, 0.085);
+    --skiper-border-strong: rgba(20, 20, 22, 0.16);
+    --skiper-ink: #141416;
+    --skiper-muted: #64646B;
+  }
+
+  [data-skiper-surface="crisp"] {
+    --skiper-canvas: #F8FAFC;
+    --skiper-rail: #F1F5F9;
+    --skiper-surface: #FFFFFF;
+    --skiper-subtle: #F8FAFC;
+    --skiper-border: rgba(15, 23, 42, 0.09);
+    --skiper-border-strong: rgba(15, 23, 42, 0.18);
+    --skiper-ink: #0F172A;
+    --skiper-muted: #64748B;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #F8FAFC;
-    color: #0F172A;
+    background-color: var(--skiper-canvas);
+    color: var(--skiper-ink);
     text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   [dir="rtl"] {
@@ -22,10 +46,38 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid rgba(20, 20, 22, 0.25);
+    outline-offset: 1px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Signature Skiper UI View Transition smooth circular reveal */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
 }
 
 /* Refined neutral scrollbars */
@@ -37,9 +89,9 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(113, 113, 122, 0.32);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.7);
+  background: rgba(82, 82, 91, 0.55);
 }

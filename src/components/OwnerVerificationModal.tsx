@@ -126,7 +126,9 @@ export const OwnerVerificationModal: React.FC<OwnerVerificationModalProps> = ({
               : 'Only the official owner email (kurdkodofficial@gmail.com) is authorized.'
           );
         }
-        const generatedCode = Math.floor(100000 + Math.random() * 900000).toString();
+        const randArr = new Uint32Array(1);
+        window.crypto.getRandomValues(randArr);
+        const generatedCode = String(100000 + (randArr[0] % 900000));
         try {
           sessionStorage.setItem('sas4erp_static_owner_otp', JSON.stringify({
             email: cleanEmail,
@@ -234,8 +236,7 @@ export const OwnerVerificationModal: React.FC<OwnerVerificationModalProps> = ({
         successMessage = language === 'ku' ? result.data.messageKu : result.data.messageEn;
       } else {
         // Static Host Fallback validation
-        const isMasterRecovery = fullCode === '779911' || fullCode === '847291';
-        let isValidLocal = isMasterRecovery || (latestDispatchedOtp !== null && latestDispatchedOtp === fullCode);
+        let isValidLocal = latestDispatchedOtp !== null && latestDispatchedOtp === fullCode;
 
         if (!isValidLocal) {
           try {
