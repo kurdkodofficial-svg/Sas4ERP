@@ -22,6 +22,7 @@ export const PORTAL_CONFIG = {
   accessCodes: parseAccessCodes(env.VITE_ACCESS_CODES),
   latestReleaseUrl: env.VITE_LATEST_RELEASE_URL || '',
   supportEmail: env.VITE_SUPPORT_EMAIL || 'support@sas4erp.example',
+  legacyAppUrl: env.VITE_ERP_APP_URL || '#/app',
 };
 
 export const RELEASES: ReleaseVersion[] = [

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Sun, Moon, LogOut, LayoutDashboard, BookOpen, ShieldCheck } from 'lucide-react';
+import { Sun, Moon, LogOut, LayoutDashboard, BookOpen, ShieldCheck, ExternalLink } from 'lucide-react';
 import { PORTAL_CONFIG } from './config';
 import { AccessGate } from './AccessGate';
 import { ReleaseDashboard } from './ReleaseDashboard';
@@ -87,18 +87,31 @@ export const ReleasePortal: React.FC = () => {
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
             {unlocked && (
-              <button
-                type="button"
-                onClick={lock}
-                className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                  dark
-                    ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
-                    : 'border-slate-200 text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Lock</span>
-              </button>
+              <>
+                <a
+                  href={PORTAL_CONFIG.legacyAppUrl}
+                  className={`hidden md:flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                    dark
+                      ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open ERP App
+                </a>
+                <button
+                  type="button"
+                  onClick={lock}
+                  className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    dark
+                      ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Lock</span>
+                </button>
+              </>
             )}
           </div>
         </div>
