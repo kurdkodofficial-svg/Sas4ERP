@@ -3,8 +3,6 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import JSZip from 'jszip';
-import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import QRCode from 'qrcode';
@@ -23,8 +21,7 @@ import { ensureExternalPostgresSchema } from './src/db/index.ts';
 process.env.DISABLE_HMR = 'true';
 dotenv.config();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const ROOT_DIR = process.cwd();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -77,7 +74,7 @@ app.get('/api/health', (req: Request, res: Response) => {
 app.get('/api/export-codebase-zip', async (req: Request, res: Response) => {
   try {
     const zip = new JSZip();
-    const rootDir = __dirname;
+    const rootDir = ROOT_DIR;
     const ignoreDirs = new Set(['node_modules', 'dist', '.git', '.cache', '.vite', '.aistudio']);
     const isSensitiveFile = (name: string) => {
       const lower = name.toLowerCase();
@@ -6158,15 +6155,8 @@ app.post('/api/postgres/workspace/sync', requireAuth, async (req: AuthRequest, r
 
 // Vite & Static Asset Handling
 async function startServer() {
-  if (process.env.DATABASE_URL?.trim()) {
-    try {
-      await ensureExternalPostgresSchema();
-    } catch (dbErr) {
-      console.error('[SAS4ERP DB] External PostgreSQL schema bootstrap skipped:', dbErr);
-    }
-  }
-
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -6176,7 +6166,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const distPath = path.join(ROOT_DIR, 'dist');
     app.use('/Sas4ERP', express.static(distPath));
     app.use(express.static(distPath));
     app.get('*', (req: Request, res: Response) => {
@@ -6186,6 +6176,12 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`SAS4ERP Enterprise Server running on http://0.0.0.0:${PORT}`);
+
+    if (process.env.DATABASE_URL?.trim()) {
+      void ensureExternalPostgresSchema().catch((dbErr) => {
+        console.error('[SAS4ERP DB] External PostgreSQL schema bootstrap skipped:', dbErr);
+      });
+    }
   });
 }
 
