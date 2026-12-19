@@ -39,6 +39,7 @@ import {
 import { UserRolesManagementModal } from './components/UserRolesManagementModal';
 import { VendorLicenseHubModule } from './components/VendorLicenseHubModule';
 import { LicenseActivationModal } from './components/LicenseActivationModal';
+import { SupabaseAuthModal } from './components/SupabaseAuthModal';
 import { hasModuleAccess, ALL_SYSTEM_MODULES } from './utils/rbacPermissions';
 import { useLanguage } from './context/LanguageContext';
 
@@ -169,6 +170,7 @@ const MainContent: React.FC = () => {
       <LegacyDataImportModal />
       <SkylineBackgroundModal />
       <UserRolesManagementModal />
+      <SupabaseAuthModal />
 
       {/* Global System License & Hardware Lock Activation Modal */}
       <LicenseActivationModal

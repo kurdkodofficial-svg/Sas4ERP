@@ -1,8 +1,24 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { User as FirebaseAuthUser, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { auth, googleProvider, sanitizeWorkspaceId } from '../firebase';
 import { getApiUrl } from '../utils/apiConfig';
 import { HoldingGroup, Company, Project, PurchaseOrder } from '../types/erp';
+import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
+import {
+  loadSupabaseWorkspace,
+  syncSupabaseWorkspace,
+  provisionSupabaseTenant,
+  inviteSupabaseMember,
+  SupabaseAuthIdentity,
+} from '../lib/supabaseErpService';
+
+export interface CloudUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+}
 
 export interface WorkspaceSyncPayload {
   holding: HoldingGroup;
@@ -94,9 +110,12 @@ export interface CloudPurchaseOrderRecord {
 export type FirebaseSyncState = 'DISCONNECTED' | 'SYNCING' | 'CONNECTED' | 'ERROR';
 
 interface FirebaseContextType {
-  firebaseUser: User | null;
+  cloudProvider: 'supabase' | 'cloudsql';
+  firebaseUser: CloudUser | null;
   authReady: boolean;
   isConnecting: boolean;
+  isSupabaseAuthModalOpen: boolean;
+  setIsSupabaseAuthModalOpen: (open: boolean) => void;
   syncState: FirebaseSyncState;
   lastSyncedAt: string | null;
   errorMessage: string | null;
@@ -119,6 +138,13 @@ interface FirebaseContextType {
   cloudPurchaseOrders: CloudPurchaseOrderRecord[];
   cloudModules: Record<string, unknown[]>;
   connectWithGoogle: () => Promise<boolean>;
+  signInWithSupabaseEmail: (email: string, password: string) => Promise<{ ok: boolean; message?: string }>;
+  signUpWithSupabaseEmail: (
+    email: string,
+    password: string,
+    fullName: string,
+    holdingName?: string
+  ) => Promise<{ ok: boolean; needsConfirmation?: boolean; message?: string }>;
   disconnectFirebase: () => Promise<void>;
   syncWorkspaceToCloud: (payload: WorkspaceSyncPayload, reason?: string) => Promise<boolean>;
   refreshFromCloud: () => Promise<boolean>;
@@ -137,7 +163,7 @@ const FirebaseContext = createContext<FirebaseContextType | undefined>(undefined
 interface PostgresWorkspaceResponse {
   success?: boolean;
   hasCloudHolding?: boolean;
-  holdingId?: string;
+  holdingId?: string | null;
   tenants?: CloudTenantSummary[];
   activeTenant?: CloudTenantSummary | null;
   members?: CloudTenantMember[];
@@ -152,10 +178,47 @@ interface PostgresWorkspaceResponse {
 
 const ACTIVE_TENANT_STORAGE_KEY = 'sas4erp_active_tenant_id_v1';
 
+function toCloudUserFromFirebase(user: FirebaseAuthUser | null): CloudUser | null {
+  if (!user) return null;
+  return {
+    uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
+    photoURL: user.photoURL,
+  };
+}
+
+function toCloudUserFromSupabase(user: SupabaseUser | null): CloudUser | null {
+  if (!user) return null;
+  const meta = (user.user_metadata || {}) as Record<string, unknown>;
+  return {
+    uid: user.id,
+    email: user.email || null,
+    displayName:
+      typeof meta.full_name === 'string' && meta.full_name.trim()
+        ? meta.full_name.trim()
+        : user.email?.split('@')[0] || 'Holding User',
+    photoURL: typeof meta.avatar_url === 'string' ? meta.avatar_url : null,
+  };
+}
+
+function toSupabaseIdentity(user: CloudUser): SupabaseAuthIdentity {
+  return {
+    uid: user.uid,
+    email: user.email || `${user.uid}@holding.local`,
+    displayName: user.displayName,
+    photoURL: user.photoURL,
+  };
+}
+
 export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const cloudProvider: 'supabase' | 'cloudsql' = isSupabaseConfigured ? 'supabase' : 'cloudsql';
+
+  const [rawFirebaseUser, setRawFirebaseUser] = useState<FirebaseAuthUser | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<CloudUser | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
+  const [isSupabaseAuthModalOpen, setIsSupabaseAuthModalOpen] = useState<boolean>(false);
   const [syncState, setSyncState] = useState<FirebaseSyncState>('DISCONNECTED');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -185,6 +248,15 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (msg.includes('popup-blocked')) {
       return 'بڕاوزەرەکە پەنجەرەی چوونەژوورەوەی بلۆک کرد. تکایە ڕێگە بە Popup بدە و دووبارە کلیک بکە.';
     }
+    if (msg.includes('Invalid login credentials')) {
+      return 'ئیمەیل یان وشەی نهێنی هەڵەیە. تکایە دووبارە دڵنیابەرەوە.';
+    }
+    if (msg.includes('User already registered')) {
+      return 'ئەم ئیمەیلە پێشتر تۆمار کراوە. تکایە بچۆرە ژوورەوە.';
+    }
+    if (msg.includes('Email not confirmed')) {
+      return 'تکایە سەرەتا ئیمەیلەکەت پشتڕاست بکەرەوە لە نامەی نێردراو بۆ سندوقی ئیمەیلەکەت.';
+    }
     if (msg.includes('unauthorized-domain')) {
       return 'ئەم دۆمەینە ڕێگەپێنەدراوە بۆ چوونەژوورەوە.';
     }
@@ -194,7 +266,24 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (msg.includes('Unauthorized') || msg.includes('401')) {
       return 'تکایە دووبارە بچۆرە ژوورەوە بۆ نوێکردنەوەی دانیشتنەکەت.';
     }
+    if (msg.includes('relation') && msg.includes('does not exist')) {
+      return 'خشتەکانی داتابەیس لە Supabase دروست نەکراون. تکایە فایلی supabase_setup.sql لە SQL Editor کارپێبکە.';
+    }
     return 'پەیوەندیکردن سەرکەوتوو نەبوو، تکایە دووبارە هەوڵبدەرەوە.';
+  }, []);
+
+  const resetCloudState = useCallback(() => {
+    setSyncState('DISCONNECTED');
+    setHasCloudHolding(null);
+    setTenants([]);
+    setActiveTenant(null);
+    setTenantMembers([]);
+    setCloudHolding(null);
+    setCloudCompanies([]);
+    setCloudProjects([]);
+    setCloudPurchaseOrders([]);
+    setCloudModules({});
+    setLastSyncedAt(null);
   }, []);
 
   const applyWorkspaceResponse = useCallback((data: PostgresWorkspaceResponse) => {
@@ -233,8 +322,38 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
-  const fetchWorkspaceForUser = useCallback(
-    async (user: User, targetHoldingId?: string | null): Promise<boolean> => {
+  const fetchSupabaseWorkspace = useCallback(
+    async (user: CloudUser, targetHoldingId?: string | null): Promise<boolean> => {
+      try {
+        setSyncState('SYNCING');
+        const savedTenantId =
+          targetHoldingId !== undefined
+            ? targetHoldingId
+            : (() => {
+                try {
+                  return localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY);
+                } catch {
+                  return null;
+                }
+              })();
+
+        const result = await loadSupabaseWorkspace(toSupabaseIdentity(user), savedTenantId);
+        applyWorkspaceResponse({
+          success: true,
+          ...result,
+        });
+        return true;
+      } catch (err) {
+        setSyncState('ERROR');
+        setErrorMessage(parseFriendlyError(err));
+        return false;
+      }
+    },
+    [applyWorkspaceResponse, parseFriendlyError]
+  );
+
+  const fetchCloudSqlWorkspace = useCallback(
+    async (user: FirebaseAuthUser, targetHoldingId?: string | null): Promise<boolean> => {
       try {
         setSyncState('SYNCING');
         const idToken = await user.getIdToken();
@@ -259,12 +378,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           },
         });
 
-        // If previously saved tenant ID belongs to another account (403), retry default tenant automatically
         if (response.status === 403 && savedTenantId && targetHoldingId === undefined) {
           try {
             localStorage.removeItem(ACTIVE_TENANT_STORAGE_KEY);
           } catch {}
-          return await fetchWorkspaceForUser(user, null);
+          return await fetchCloudSqlWorkspace(user, null);
         }
 
         const data: PostgresWorkspaceResponse = await response.json().catch(() => ({}));
@@ -283,35 +401,148 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [applyWorkspaceResponse, parseFriendlyError]
   );
 
-  // Track Auth state and fetch user's isolated PostgreSQL tenant workspace
+  // Track Auth state (Supabase Direct Mode OR AI Studio Cloud SQL Mode)
   useEffect(() => {
+    if (isSupabaseConfigured && supabase) {
+      let mounted = true;
+      void supabase.auth.getSession().then(({ data }) => {
+        if (!mounted) return;
+        const mapped = toCloudUserFromSupabase(data.session?.user ?? null);
+        setFirebaseUser(mapped);
+        setAuthReady(true);
+        if (!mapped) resetCloudState();
+      });
+
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((_event, session) => {
+        const mapped = toCloudUserFromSupabase(session?.user ?? null);
+        setFirebaseUser(mapped);
+        setAuthReady(true);
+        if (!mapped) resetCloudState();
+      });
+
+      return () => {
+        mounted = false;
+        subscription.unsubscribe();
+      };
+    }
+
     const unsubAuth = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
+      setRawFirebaseUser(user);
+      setFirebaseUser(toCloudUserFromFirebase(user));
       setAuthReady(true);
-      if (!user) {
-        setSyncState('DISCONNECTED');
-        setHasCloudHolding(null);
-        setTenants([]);
-        setActiveTenant(null);
-        setTenantMembers([]);
-        setCloudHolding(null);
-        setCloudCompanies([]);
-        setCloudProjects([]);
-        setCloudPurchaseOrders([]);
-        setCloudModules({});
-        setLastSyncedAt(null);
-      }
+      if (!user) resetCloudState();
     });
     return () => unsubAuth();
-  }, []);
+  }, [resetCloudState]);
 
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
-    void fetchWorkspaceForUser(firebaseUser);
-  }, [authReady, firebaseUser, fetchWorkspaceForUser]);
+    if (isSupabaseConfigured) {
+      void fetchSupabaseWorkspace(firebaseUser);
+    } else if (rawFirebaseUser) {
+      void fetchCloudSqlWorkspace(rawFirebaseUser);
+    }
+  }, [authReady, firebaseUser, rawFirebaseUser, fetchSupabaseWorkspace, fetchCloudSqlWorkspace]);
+
+  const signInWithSupabaseEmail = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; message?: string }> => {
+      if (!supabase) return { ok: false, message: 'Supabase is not configured.' };
+      setErrorMessage(null);
+      setIsConnecting(true);
+      try {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: email.trim().toLowerCase(),
+          password,
+        });
+        if (error) throw new Error(error.message);
+        const mapped = toCloudUserFromSupabase(data.user);
+        if (!mapped) throw new Error('Unable to read account session');
+        setFirebaseUser(mapped);
+        setIsSupabaseAuthModalOpen(false);
+        await fetchSupabaseWorkspace(mapped);
+        return { ok: true };
+      } catch (err) {
+        const friendly = parseFriendlyError(err);
+        setSyncState('ERROR');
+        setErrorMessage(friendly);
+        return { ok: false, message: friendly };
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [fetchSupabaseWorkspace, parseFriendlyError]
+  );
+
+  const signUpWithSupabaseEmail = useCallback(
+    async (
+      email: string,
+      password: string,
+      fullName: string,
+      holdingName?: string
+    ): Promise<{ ok: boolean; needsConfirmation?: boolean; message?: string }> => {
+      if (!supabase) return { ok: false, message: 'Supabase is not configured.' };
+      setErrorMessage(null);
+      setIsConnecting(true);
+      try {
+        const cleanEmail = email.trim().toLowerCase();
+        const cleanName = fullName.trim() || cleanEmail.split('@')[0];
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: {
+            data: { full_name: cleanName },
+          },
+        });
+        if (error) throw new Error(error.message);
+
+        // If Supabase has "Confirm email" enabled, session is null until verified
+        if (!data.session || !data.user) {
+          return {
+            ok: true,
+            needsConfirmation: true,
+            message:
+              'هەژمارەکە دروستکرا! تکایە بەستەری پشتڕاستکردنەوە لە سندوقی ئیمەیلەکەت بکەرەوە، پاشان بچۆرە ژوورەوە.',
+          };
+        }
+
+        const mapped = toCloudUserFromSupabase(data.user)!;
+        setFirebaseUser(mapped);
+        setIsSupabaseAuthModalOpen(false);
+
+        if (holdingName && holdingName.trim()) {
+          const provisioned = await provisionSupabaseTenant(toSupabaseIdentity(mapped), {
+            name: holdingName.trim(),
+            nameKu: holdingName.trim(),
+            subscriptionPlan: 'TRIAL_14D',
+          });
+          applyWorkspaceResponse({ success: true, ...provisioned });
+        } else {
+          await fetchSupabaseWorkspace(mapped);
+        }
+
+        return { ok: true };
+      } catch (err) {
+        const friendly = parseFriendlyError(err);
+        setSyncState('ERROR');
+        setErrorMessage(friendly);
+        return { ok: false, message: friendly };
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [applyWorkspaceResponse, fetchSupabaseWorkspace, parseFriendlyError]
+  );
 
   const connectWithGoogle = useCallback(async (): Promise<boolean> => {
     setErrorMessage(null);
+
+    if (isSupabaseConfigured) {
+      setIsSupabaseAuthModalOpen(true);
+      return false;
+    }
+
     setIsConnecting(true);
     try {
       const result = await signInWithPopup(auth, googleProvider);
@@ -320,7 +551,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setErrorMessage('ئیمەیڵی هەژمار پێویستە بۆ چوونەژوورەوە.');
         return false;
       }
-      return await fetchWorkspaceForUser(user);
+      setRawFirebaseUser(user);
+      setFirebaseUser(toCloudUserFromFirebase(user));
+      return await fetchCloudSqlWorkspace(user);
     } catch (err) {
       setSyncState('ERROR');
       setErrorMessage(parseFriendlyError(err));
@@ -328,34 +561,47 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     } finally {
       setIsConnecting(false);
     }
-  }, [fetchWorkspaceForUser, parseFriendlyError]);
+  }, [fetchCloudSqlWorkspace, parseFriendlyError]);
 
   const disconnectFirebase = useCallback(async () => {
     try {
-      await signOut(auth);
+      if (isSupabaseConfigured && supabase) {
+        await supabase.auth.signOut();
+      } else {
+        await signOut(auth);
+      }
       try {
         localStorage.removeItem(ACTIVE_TENANT_STORAGE_KEY);
       } catch {}
-      setSyncState('DISCONNECTED');
-      setLastSyncedAt(null);
+      setFirebaseUser(null);
+      setRawFirebaseUser(null);
+      resetCloudState();
       setErrorMessage(null);
     } catch (err) {
       setErrorMessage(parseFriendlyError(err));
     }
-  }, [parseFriendlyError]);
+  }, [parseFriendlyError, resetCloudState]);
 
   const refreshFromCloud = useCallback(async (): Promise<boolean> => {
     if (!firebaseUser) return false;
-    return await fetchWorkspaceForUser(firebaseUser, activeTenant?.id ?? null);
-  }, [firebaseUser, activeTenant, fetchWorkspaceForUser]);
+    if (isSupabaseConfigured) {
+      return await fetchSupabaseWorkspace(firebaseUser, activeTenant?.id ?? null);
+    }
+    if (!rawFirebaseUser) return false;
+    return await fetchCloudSqlWorkspace(rawFirebaseUser, activeTenant?.id ?? null);
+  }, [firebaseUser, rawFirebaseUser, activeTenant, fetchSupabaseWorkspace, fetchCloudSqlWorkspace]);
 
   const switchTenant = useCallback(
     async (targetHoldingId: string): Promise<boolean> => {
       if (!firebaseUser || !targetHoldingId) return false;
       setErrorMessage(null);
-      return await fetchWorkspaceForUser(firebaseUser, targetHoldingId);
+      if (isSupabaseConfigured) {
+        return await fetchSupabaseWorkspace(firebaseUser, targetHoldingId);
+      }
+      if (!rawFirebaseUser) return false;
+      return await fetchCloudSqlWorkspace(rawFirebaseUser, targetHoldingId);
     },
-    [firebaseUser, fetchWorkspaceForUser]
+    [firebaseUser, rawFirebaseUser, fetchSupabaseWorkspace, fetchCloudSqlWorkspace]
   );
 
   const provisionNewTenant = useCallback(
@@ -366,7 +612,14 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setErrorMessage(null);
 
       try {
-        const idToken = await firebaseUser.getIdToken();
+        if (isSupabaseConfigured) {
+          const result = await provisionSupabaseTenant(toSupabaseIdentity(firebaseUser), input);
+          applyWorkspaceResponse({ success: true, ...result });
+          return true;
+        }
+
+        if (!rawFirebaseUser) return false;
+        const idToken = await rawFirebaseUser.getIdToken();
         const response = await fetch(getApiUrl('/api/postgres/tenants/provision'), {
           method: 'POST',
           headers: {
@@ -391,7 +644,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isSyncingRef.current = false;
       }
     },
-    [firebaseUser, applyWorkspaceResponse, parseFriendlyError]
+    [firebaseUser, rawFirebaseUser, applyWorkspaceResponse, parseFriendlyError]
   );
 
   const inviteTenantMember = useCallback(
@@ -400,7 +653,19 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setErrorMessage(null);
 
       try {
-        const idToken = await firebaseUser.getIdToken();
+        if (isSupabaseConfigured) {
+          const members = await inviteSupabaseMember(
+            toSupabaseIdentity(firebaseUser),
+            activeTenant.id,
+            memberEmail,
+            role
+          );
+          setTenantMembers(members);
+          return true;
+        }
+
+        if (!rawFirebaseUser) return false;
+        const idToken = await rawFirebaseUser.getIdToken();
         const response = await fetch(
           getApiUrl(`/api/postgres/tenants/${encodeURIComponent(activeTenant.id)}/members`),
           {
@@ -427,7 +692,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return false;
       }
     },
-    [firebaseUser, activeTenant, parseFriendlyError]
+    [firebaseUser, rawFirebaseUser, activeTenant, parseFriendlyError]
   );
 
   const syncWorkspaceToCloud = useCallback(
@@ -441,7 +706,19 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setErrorMessage(null);
 
       try {
-        const idToken = await firebaseUser.getIdToken();
+        if (isSupabaseConfigured) {
+          const result = await syncSupabaseWorkspace(
+            toSupabaseIdentity(firebaseUser),
+            payload,
+            reason,
+            activeTenant?.id || null
+          );
+          applyWorkspaceResponse({ success: true, ...result });
+          return true;
+        }
+
+        if (!rawFirebaseUser) return false;
+        const idToken = await rawFirebaseUser.getIdToken();
         const response = await fetch(getApiUrl('/api/postgres/workspace/sync'), {
           method: 'POST',
           headers: {
@@ -474,15 +751,18 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isSyncingRef.current = false;
       }
     },
-    [firebaseUser, activeTenant, applyWorkspaceResponse, parseFriendlyError]
+    [firebaseUser, rawFirebaseUser, activeTenant, applyWorkspaceResponse, parseFriendlyError]
   );
 
   return (
     <FirebaseContext.Provider
       value={{
+        cloudProvider,
         firebaseUser,
         authReady,
         isConnecting,
+        isSupabaseAuthModalOpen,
+        setIsSupabaseAuthModalOpen,
         syncState,
         lastSyncedAt,
         errorMessage,
@@ -508,6 +788,8 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         cloudPurchaseOrders,
         cloudModules,
         connectWithGoogle,
+        signInWithSupabaseEmail,
+        signUpWithSupabaseEmail,
         disconnectFirebase,
         syncWorkspaceToCloud,
         refreshFromCloud,

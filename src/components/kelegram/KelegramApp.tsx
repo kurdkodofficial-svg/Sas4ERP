@@ -50,11 +50,31 @@ import {
   SlidersHorizontal,
   MessageSquare,
   Clock,
-  CalendarClock
+  CalendarClock,
+  Wifi,
+  WifiOff,
+  RefreshCw
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { useFirebase } from '../../context/FirebaseContext';
 import { getApiUrl } from '../../utils/apiConfig';
+import { isSupabaseConfigured } from '../../lib/supabaseClient';
+import {
+  KelegramPresenceUser,
+  KelegramRealtimeHandle,
+  KelegramRealtimeStatus,
+  deleteKelegramMessage,
+  deleteKelegramScheduledMessage,
+  loadKelegramSnapshot,
+  seedDefaultKelegramChannelsIfEmpty,
+  subscribeKelegramRealtime,
+  updateKelegramChannelMeta,
+  updateKelegramMessageReactions,
+  upsertKelegramChannel,
+  upsertKelegramMessage,
+  upsertKelegramScheduledMessage,
+} from '../../lib/supabaseKelegramService';
 import {
   KelegramChat,
   KelegramMessage,
@@ -191,11 +211,38 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
   } = useERP();
 
   const { language, isRtl } = useLanguage();
+  const {
+    cloudProvider,
+    firebaseUser,
+    holdingDocId,
+    activeTenant,
+    setIsSupabaseAuthModalOpen,
+  } = useFirebase();
+
+  const isRealtimeEnabled =
+    cloudProvider === 'supabase' &&
+    isSupabaseConfigured &&
+    Boolean(firebaseUser?.uid && holdingDocId);
+
+  const storageScope = holdingDocId ? `_${holdingDocId}` : '';
+  const chatsStorageKey = `kelegram_chats_v1${storageScope}`;
+  const messagesStorageKey = `kelegram_messages_v1${storageScope}`;
+  const scheduledStorageKey = `kelegram_scheduled_messages_v1${storageScope}`;
+
+  // Supabase Realtime connection state & presence
+  const [realtimeStatus, setRealtimeStatus] = useState<KelegramRealtimeStatus>(
+    isRealtimeEnabled ? 'connecting' : 'local'
+  );
+  const [onlineMembers, setOnlineMembers] = useState<KelegramPresenceUser[]>([]);
+  const realtimeHandleRef = useRef<KelegramRealtimeHandle | null>(null);
+  const seenRemoteMsgIdsRef = useRef<Set<string>>(new Set());
+  const activeChatIdRef = useRef<string>('chat-channel-holding');
+  const prevRealtimeStatusRef = useRef<KelegramRealtimeStatus>('local');
 
   // State
   const [chats, setChats] = useState<KelegramChat[]>(() => {
     try {
-      const saved = localStorage.getItem('kelegram_chats_v1');
+      const saved = localStorage.getItem(chatsStorageKey) || localStorage.getItem('kelegram_chats_v1');
       if (saved) return JSON.parse(saved);
     } catch {}
     return INITIAL_KELEGRAM_CHATS;
@@ -204,7 +251,7 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
   const [activeChatId, setActiveChatId] = useState<string>('chat-channel-holding');
   const [messagesMap, setMessagesMap] = useState<Record<string, KelegramMessage[]>>(() => {
     try {
-      const saved = localStorage.getItem('kelegram_messages_v1');
+      const saved = localStorage.getItem(messagesStorageKey) || localStorage.getItem('kelegram_messages_v1');
       if (saved) return JSON.parse(saved);
     } catch {}
     return INITIAL_KELEGRAM_MESSAGES;
@@ -289,24 +336,247 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     return () => window.removeEventListener('keydown', handleGlobalSearchKey);
   }, []);
 
-  // Sync to local storage
+  // Sync localStorage cache (scoped per holding)
   useEffect(() => {
     try {
-      localStorage.setItem('kelegram_chats_v1', JSON.stringify(chats));
+      localStorage.setItem(chatsStorageKey, JSON.stringify(chats));
     } catch {}
-  }, [chats]);
+  }, [chats, chatsStorageKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem('kelegram_messages_v1', JSON.stringify(messagesMap));
+      localStorage.setItem(messagesStorageKey, JSON.stringify(messagesMap));
     } catch {}
-  }, [messagesMap]);
+  }, [messagesMap, messagesStorageKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem('kelegram_scheduled_messages_v1', JSON.stringify(scheduledMessages));
+      localStorage.setItem(scheduledStorageKey, JSON.stringify(scheduledMessages));
     } catch {}
-  }, [scheduledMessages]);
+  }, [scheduledMessages, scheduledStorageKey]);
+
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+  }, [activeChatId]);
+
+  const reportSyncError = (err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    setRealtimeStatus('error');
+    showToast(
+      language === 'ku'
+        ? `هەڵەی هاوکاتکردنی ڕاستەوخۆ: ${message}`
+        : language === 'ar'
+          ? `خطأ في المزامنة الفورية: ${message}`
+          : `Realtime sync error: ${message}`
+    );
+  };
+
+  // Initial load & Supabase Realtime subscription scoped strictly to active holding
+  useEffect(() => {
+    if (!isRealtimeEnabled || !holdingDocId || !firebaseUser?.uid) {
+      setRealtimeStatus('local');
+      setOnlineMembers([]);
+      prevRealtimeStatusRef.current = 'local';
+      return;
+    }
+
+    let cancelled = false;
+    const targetHoldingId = holdingDocId;
+    const currentUid = firebaseUser.uid;
+    const displayName = firebaseUser.displayName || currentUser.name || firebaseUser.email || 'Member';
+
+    const syncFromSupabase = async (allowSeed: boolean) => {
+      try {
+        if (allowSeed) {
+          await seedDefaultKelegramChannelsIfEmpty(
+            targetHoldingId,
+            currentUid,
+            INITIAL_KELEGRAM_CHATS,
+            INITIAL_KELEGRAM_MESSAGES
+          );
+        }
+        const snapshot = await loadKelegramSnapshot(targetHoldingId, currentUid);
+        if (cancelled) return;
+
+        // Track already-loaded IDs so initial load never triggers duplicate sounds
+        for (const list of Object.values(snapshot.messagesMap)) {
+          for (const msg of list) seenRemoteMsgIdsRef.current.add(msg.id);
+        }
+
+        if (snapshot.chats.length > 0) {
+          setChats(snapshot.chats);
+          setActiveChatId(prev =>
+            snapshot.chats.some(c => c.id === prev) ? prev : snapshot.chats[0].id
+          );
+        }
+        setMessagesMap(snapshot.messagesMap);
+        setScheduledMessages(snapshot.scheduledMessages);
+      } catch (err) {
+        if (!cancelled) {
+          reportSyncError(err);
+        }
+      }
+    };
+
+    syncFromSupabase(true);
+
+    const handle = subscribeKelegramRealtime({
+      holdingId: targetHoldingId,
+      currentUser: {
+        uid: currentUid,
+        name: displayName,
+        role: currentUser.role,
+      },
+      onChannelUpsert: (incomingChat) => {
+        setChats(prev => {
+          const idx = prev.findIndex(c => c.id === incomingChat.id);
+          if (idx === -1) return [incomingChat, ...prev];
+          const existing = prev[idx];
+          const merged: KelegramChat = {
+            ...existing,
+            ...incomingChat,
+            unreadCount:
+              activeChatIdRef.current === incomingChat.id ? 0 : existing.unreadCount,
+          };
+          const next = [...prev];
+          next[idx] = merged;
+          return next;
+        });
+      },
+      onChannelDelete: (channelKey) => {
+        setChats(prev => prev.filter(c => c.id !== channelKey));
+        setMessagesMap(prev => {
+          if (!(channelKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[channelKey];
+          return next;
+        });
+      },
+      onMessageUpsert: (incomingMsg, eventType) => {
+        const isAlreadySeen = seenRemoteMsgIdsRef.current.has(incomingMsg.id);
+        seenRemoteMsgIdsRef.current.add(incomingMsg.id);
+
+        setMessagesMap(prev => {
+          const currentList = prev[incomingMsg.chatId] || [];
+          const existingIdx = currentList.findIndex(m => m.id === incomingMsg.id);
+          if (existingIdx !== -1) {
+            const nextList = [...currentList];
+            nextList[existingIdx] = {
+              ...nextList[existingIdx],
+              ...incomingMsg,
+              isOutgoing: incomingMsg.senderId === currentUid,
+            };
+            return { ...prev, [incomingMsg.chatId]: nextList };
+          }
+          return {
+            ...prev,
+            [incomingMsg.chatId]: [
+              ...currentList,
+              {
+                ...incomingMsg,
+                isOutgoing: incomingMsg.senderId === currentUid,
+              },
+            ],
+          };
+        });
+
+        if (eventType === 'INSERT' && !isAlreadySeen && incomingMsg.senderId !== currentUid) {
+          playTelegramSound('receive');
+          if (activeChatIdRef.current !== incomingMsg.chatId) {
+            setChats(prev =>
+              prev.map(c =>
+                c.id === incomingMsg.chatId
+                  ? {
+                      ...c,
+                      unreadCount: (c.unreadCount || 0) + 1,
+                      lastMessageText: incomingMsg.text || c.lastMessageText,
+                      lastMessageTime: incomingMsg.timestamp || c.lastMessageTime,
+                    }
+                  : c
+              )
+            );
+          }
+        }
+      },
+      onMessageDelete: (channelKey, clientMsgId) => {
+        setMessagesMap(prev => {
+          if (channelKey && prev[channelKey]) {
+            return {
+              ...prev,
+              [channelKey]: prev[channelKey].filter(m => m.id !== clientMsgId),
+            };
+          }
+          let changed = false;
+          const next: Record<string, KelegramMessage[]> = {};
+          for (const [k, list] of Object.entries(prev) as [string, KelegramMessage[]][]) {
+            const filtered = list.filter(m => m.id !== clientMsgId);
+            if (filtered.length !== list.length) changed = true;
+            next[k] = filtered;
+          }
+          return changed ? next : prev;
+        });
+      },
+      onScheduledUpsert: (incomingItem) => {
+        setScheduledMessages(prev => {
+          const filtered = prev.filter(item => item.id !== incomingItem.id);
+          return [...filtered, incomingItem].sort((a, b) => a.scheduledFor - b.scheduledFor);
+        });
+      },
+      onScheduledDelete: (clientSchedId) => {
+        setScheduledMessages(prev => prev.filter(item => item.id !== clientSchedId));
+      },
+      onDirectiveBroadcast: (payload) => {
+        if (payload.senderUid === currentUid) return;
+        playTelegramSound('receive');
+        showToast(
+          language === 'ku'
+            ? `📢 بڕیاری نوێ لە ${payload.senderName}: ${payload.text.slice(0, 60)}`
+            : language === 'ar'
+              ? `📢 تعميم جديد من ${payload.senderName}: ${payload.text.slice(0, 60)}`
+              : `📢 Directive from ${payload.senderName}: ${payload.text.slice(0, 60)}`
+        );
+      },
+      onChannelCreatedBroadcast: (payload) => {
+        if (payload.createdByUid === currentUid) return;
+        showToast(
+          language === 'ku'
+            ? `✨ کەناڵ/گروپی نوێ دروستکرا: ${payload.name}`
+            : language === 'ar'
+              ? `✨ تم إنشاء قناة/مجموعة جديدة: ${payload.name}`
+              : `✨ New ${payload.type}: ${payload.name}`
+        );
+      },
+      onPresenceSync: (users) => {
+        setOnlineMembers(users);
+      },
+      onStatusChange: (status) => {
+        const prev = prevRealtimeStatusRef.current;
+        prevRealtimeStatusRef.current = status;
+        setRealtimeStatus(status);
+        // Resync missed changes automatically after reconnecting
+        if (status === 'live' && (prev === 'reconnecting' || prev === 'error')) {
+          syncFromSupabase(false);
+        }
+      },
+    });
+
+    realtimeHandleRef.current = handle;
+
+    return () => {
+      cancelled = true;
+      handle.unsubscribe();
+      realtimeHandleRef.current = null;
+    };
+  }, [isRealtimeEnabled, holdingDocId, firebaseUser?.uid, firebaseUser?.displayName, currentUser.role]);
+
+  // Clear unread count when switching into a chat
+  useEffect(() => {
+    setChats(prev =>
+      prev.some(c => c.id === activeChatId && c.unreadCount > 0)
+        ? prev.map(c => (c.id === activeChatId ? { ...c, unreadCount: 0 } : c))
+        : prev
+    );
+  }, [activeChatId]);
 
   // Scroll to bottom on message update
   useEffect(() => {
@@ -439,10 +709,10 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     const randomWaveform = Array.from({ length: 24 }, () => Math.floor(Math.random() * 80) + 20);
 
     const newMsg: KelegramMessage = {
-      id: `msg-voice-${Date.now()}`,
+      id: `msg-voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       chatId: activeChatId,
-      senderId: currentUser.id || 'user-owner',
-      senderName: language === 'ku' ? 'تۆ' : 'You',
+      senderId: firebaseUser?.uid || currentUser.id || 'user-owner',
+      senderName: language === 'ku' ? `${currentUser.name} (تۆ)` : `${currentUser.name} (You)`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       status: 'sent',
       isOutgoing: true,
@@ -452,13 +722,19 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
       },
     };
 
+    seenRemoteMsgIdsRef.current.add(newMsg.id);
     setMessagesMap(prev => ({
       ...prev,
       [activeChatId]: [...(prev[activeChatId] || []), newMsg],
     }));
 
-    updateChatLastMessage(activeChatId, language === 'ku' ? '🎤 دەنگی تۆمارکراو' : '🎤 Voice message');
+    const snippet = language === 'ku' ? '🎤 دەنگی تۆمارکراو' : '🎤 Voice message';
+    updateChatLastMessage(activeChatId, snippet);
     playTelegramSound('send');
+
+    if (isRealtimeEnabled && holdingDocId) {
+      upsertKelegramMessage(holdingDocId, newMsg, firebaseUser?.uid).catch(reportSyncError);
+    }
   };
 
   // Voice playback simulation
@@ -489,7 +765,7 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     }
   };
 
-  // Helper to update chat list snippet
+  // Helper to update chat list snippet & sync to Supabase
   const updateChatLastMessage = (chatId: string, textSnippet: string) => {
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setChats(prev => prev.map(c => {
@@ -503,6 +779,12 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
       }
       return c;
     }));
+    if (isRealtimeEnabled && holdingDocId) {
+      updateKelegramChannelMeta(holdingDocId, chatId, {
+        lastMessageText: textSnippet,
+        lastMessageTime: timeStr,
+      }).catch(() => {});
+    }
   };
 
   // Send standard text message
@@ -513,9 +795,9 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     const isDirective = priority === 'HOLDING_DIRECTIVE';
     const textToSend = inputText.trim();
     const newMsg: KelegramMessage = {
-      id: `msg-${Date.now()}`,
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       chatId: activeChatId,
-      senderId: currentUser.id || 'user-owner',
+      senderId: firebaseUser?.uid || currentUser.id || 'user-owner',
       senderName: language === 'ku' ? `${currentUser.name} (تۆ)` : `${currentUser.name} (You)`,
       senderAvatar: '👑',
       senderRole: currentUser.role,
@@ -532,6 +814,7 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
       } : undefined,
     };
 
+    seenRemoteMsgIdsRef.current.add(newMsg.id);
     setMessagesMap(prev => ({
       ...prev,
       [activeChatId]: [...(prev[activeChatId] || []), newMsg],
@@ -542,6 +825,20 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     setReplyingMessage(null);
     playTelegramSound('send');
 
+    if (isRealtimeEnabled && holdingDocId) {
+      upsertKelegramMessage(holdingDocId, newMsg, firebaseUser?.uid).catch(reportSyncError);
+      if (isDirective || priority === 'URGENT') {
+        realtimeHandleRef.current?.broadcastDirective({
+          channelKey: activeChatId,
+          senderUid: firebaseUser?.uid || currentUser.id || 'user-owner',
+          senderName: currentUser.name,
+          text: textToSend,
+          priority,
+          sentAt: new Date().toISOString(),
+        });
+      }
+    }
+
     // Trigger Bot Response if in @KelegramERPBot
     if (activeChat.type === 'bot' || activeChat.id === 'chat-bot-erp') {
       handleBotInteraction(textToSend);
@@ -551,16 +848,17 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
   // Send Sticker
   const handleSendSticker = (sticker: KelegramSticker) => {
     const newMsg: KelegramMessage = {
-      id: `msg-stk-${Date.now()}`,
+      id: `msg-stk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       chatId: activeChatId,
-      senderId: currentUser.id || 'user-owner',
-      senderName: language === 'ku' ? 'تۆ' : 'You',
+      senderId: firebaseUser?.uid || currentUser.id || 'user-owner',
+      senderName: currentUser.name || (language === 'ku' ? 'تۆ' : 'You'),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       status: 'sent',
       isOutgoing: true,
       sticker,
     };
 
+    seenRemoteMsgIdsRef.current.add(newMsg.id);
     setMessagesMap(prev => ({
       ...prev,
       [activeChatId]: [...(prev[activeChatId] || []), newMsg],
@@ -569,6 +867,10 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     updateChatLastMessage(activeChatId, `[ستیكەر: ${sticker.labelKu}]`);
     setIsEmojiPickerOpen(false);
     playTelegramSound('send');
+
+    if (isRealtimeEnabled && holdingDocId) {
+      upsertKelegramMessage(holdingDocId, newMsg, firebaseUser?.uid).catch(reportSyncError);
+    }
   };
 
   // Bot response engine
@@ -619,33 +921,40 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
         botButtons: replyButtons,
       };
 
+      seenRemoteMsgIdsRef.current.add(botMsg.id);
       setMessagesMap(prev => ({
         ...prev,
         [targetChatId]: [...(prev[targetChatId] || []), botMsg],
       }));
       updateChatLastMessage(targetChatId, replyContent.slice(0, 45) + '...');
       playTelegramSound('receive');
+
+      if (isRealtimeEnabled && holdingDocId) {
+        upsertKelegramMessage(holdingDocId, botMsg, 'bot-erp').catch(() => {});
+      }
     }, 700);
   };
 
-  // Add Reaction
+  // Add Reaction (persisted & broadcast instantly via Supabase Realtime)
   const handleAddReaction = (msgId: string, emoji: string) => {
+    const existingMsg = (messagesMap[activeChatId] || []).find(m => m.id === msgId);
+    const nextReactions: Record<string, number> = {
+      ...(existingMsg?.reactions || {}),
+    };
+    nextReactions[emoji] = (nextReactions[emoji] || 0) + 1;
+
     setMessagesMap(prev => {
       const currentList = prev[activeChatId] || [];
-      const updated = currentList.map(msg => {
-        if (msg.id === msgId) {
-          const currentReactions = { ...(msg.reactions || {}) };
-          currentReactions[emoji] = (currentReactions[emoji] || 0) + 1;
-          return {
-            ...msg,
-            reactions: currentReactions,
-          };
-        }
-        return msg;
-      });
+      const updated = currentList.map(msg =>
+        msg.id === msgId ? { ...msg, reactions: nextReactions } : msg
+      );
       return { ...prev, [activeChatId]: updated };
     });
     playTelegramSound('pop');
+
+    if (isRealtimeEnabled && holdingDocId) {
+      updateKelegramMessageReactions(holdingDocId, msgId, nextReactions).catch(() => {});
+    }
   };
 
   // File Attachment Upload Simulation
@@ -666,10 +975,10 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
       : `${Math.round(file.size / 1024)} KB`;
 
     const newMsg: KelegramMessage = {
-      id: `msg-file-${Date.now()}`,
+      id: `msg-file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       chatId: activeChatId,
-      senderId: currentUser.id || 'user-owner',
-      senderName: language === 'ku' ? 'تۆ' : 'You',
+      senderId: firebaseUser?.uid || currentUser.id || 'user-owner',
+      senderName: currentUser.name || (language === 'ku' ? 'تۆ' : 'You'),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       status: 'sent',
       isOutgoing: true,
@@ -681,6 +990,7 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
       },
     };
 
+    seenRemoteMsgIdsRef.current.add(newMsg.id);
     setMessagesMap(prev => ({
       ...prev,
       [activeChatId]: [...(prev[activeChatId] || []), newMsg],
@@ -688,6 +998,9 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
 
     updateChatLastMessage(activeChatId, `📎 ${file.name}`);
     playTelegramSound('send');
+    if (isRealtimeEnabled && holdingDocId) {
+      upsertKelegramMessage(holdingDocId, newMsg, firebaseUser?.uid).catch(reportSyncError);
+    }
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -704,32 +1017,51 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     if (items.length === 0) return;
 
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const deliveredBatch: KelegramMessage[] = items.map(item => ({
+      id: `msg-sched-${item.id}`,
+      chatId: item.chatId,
+      senderId: item.senderId,
+      senderName: item.senderName,
+      senderAvatar: item.senderAvatar,
+      senderRole: item.senderRole,
+      text: item.text,
+      timestamp: timeStr,
+      status: 'sent',
+      isOutgoing: item.senderId === (firebaseUser?.uid || currentUser.id),
+      isDirective: item.isDirective,
+      priority: item.priority,
+      replyTo: item.replyTo,
+    }));
+
+    deliveredBatch.forEach(msg => seenRemoteMsgIdsRef.current.add(msg.id));
 
     setMessagesMap(prev => {
       const next = { ...prev };
-      for (const item of items) {
-        const deliveredMsg: KelegramMessage = {
-          id: `msg-sched-${item.id}`,
-          chatId: item.chatId,
-          senderId: item.senderId,
-          senderName: item.senderName,
-          senderAvatar: item.senderAvatar,
-          senderRole: item.senderRole,
-          text: item.text,
-          timestamp: timeStr,
-          status: 'sent',
-          isOutgoing: true,
-          isDirective: item.isDirective,
-          priority: item.priority,
-          replyTo: item.replyTo,
-        };
-        next[item.chatId] = [...(next[item.chatId] || []), deliveredMsg];
+      for (const deliveredMsg of deliveredBatch) {
+        const list = next[deliveredMsg.chatId] || [];
+        if (!list.some(m => m.id === deliveredMsg.id)) {
+          next[deliveredMsg.chatId] = [...list, deliveredMsg];
+        }
       }
       return next;
     });
 
-    items.forEach(item => {
+    items.forEach((item, idx) => {
       updateChatLastMessage(item.chatId, item.text);
+      if (isRealtimeEnabled && holdingDocId) {
+        deleteKelegramScheduledMessage(holdingDocId, item.id).catch(() => {});
+        upsertKelegramMessage(holdingDocId, deliveredBatch[idx], item.senderId).catch(reportSyncError);
+        if (item.isDirective || item.priority === 'URGENT') {
+          realtimeHandleRef.current?.broadcastDirective({
+            channelKey: item.chatId,
+            senderUid: item.senderId,
+            senderName: item.senderName,
+            text: item.text,
+            priority: item.priority || 'HOLDING_DIRECTIVE',
+            sentAt: new Date().toISOString(),
+          });
+        }
+      }
       const targetChat = chats.find(c => c.id === item.chatId);
       if (targetChat?.type === 'bot' || item.chatId === 'chat-bot-erp') {
         handleBotInteraction(item.text, item.chatId);
@@ -837,7 +1169,7 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     const newScheduled: KelegramScheduledMessage = {
       id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       chatId: activeChatId,
-      senderId: currentUser.id || 'user-owner',
+      senderId: firebaseUser?.uid || currentUser.id || 'user-owner',
       senderName: language === 'ku' ? `${currentUser.name} (تۆ)` : `${currentUser.name} (You)`,
       senderAvatar: '👑',
       senderRole: currentUser.role,
@@ -858,6 +1190,9 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     setScheduledMessages(prev =>
       [...prev, newScheduled].sort((a, b) => a.scheduledFor - b.scheduledFor)
     );
+    if (isRealtimeEnabled && holdingDocId) {
+      upsertKelegramScheduledMessage(holdingDocId, newScheduled, firebaseUser?.uid).catch(reportSyncError);
+    }
     setInputText('');
     setReplyingMessage(null);
     setIsSchedulePickerOpen(false);
@@ -885,6 +1220,9 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
   // Cancel and delete a queued scheduled message
   const handleCancelScheduledMessage = (id: string) => {
     setScheduledMessages(prev => prev.filter(m => m.id !== id));
+    if (isRealtimeEnabled && holdingDocId) {
+      deleteKelegramScheduledMessage(holdingDocId, id).catch(reportSyncError);
+    }
     playTelegramSound('pop');
     showToast(
       language === 'ku'
@@ -988,6 +1326,13 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     const msgToDelete = (messagesMap[activeChatId] || []).find(m => m.id === msgId);
     if (msgToDelete && activeChat.pinnedMessage === msgToDelete.text) {
       setChats(prev => prev.map(c => c.id === activeChatId ? { ...c, pinnedMessage: undefined } : c));
+      if (isRealtimeEnabled && holdingDocId) {
+        updateKelegramChannelMeta(holdingDocId, activeChatId, { pinnedMessage: null }).catch(() => {});
+      }
+    }
+
+    if (isRealtimeEnabled && holdingDocId) {
+      deleteKelegramMessage(holdingDocId, msgId).catch(reportSyncError);
     }
 
     playTelegramSound('pop');
@@ -1006,6 +1351,11 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     const isPinned = activeChat.pinnedMessage === msg.text;
     const newPinned = isPinned ? undefined : msg.text;
     setChats(prev => prev.map(c => c.id === activeChatId ? { ...c, pinnedMessage: newPinned } : c));
+    if (isRealtimeEnabled && holdingDocId) {
+      updateKelegramChannelMeta(holdingDocId, activeChatId, {
+        pinnedMessage: newPinned ?? null,
+      }).catch(reportSyncError);
+    }
     playTelegramSound('pop');
     showToast(
       isPinned
@@ -1023,10 +1373,10 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     const forwardSender = forwardModalMessage.senderName;
 
     const forwardedMsg: KelegramMessage = {
-      id: `msg-fwd-${Date.now()}`,
+      id: `msg-fwd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       chatId: targetChatId,
-      senderId: currentUser.id || 'user-owner',
-      senderName: language === 'ku' ? 'تۆ' : 'You',
+      senderId: firebaseUser?.uid || currentUser.id || 'user-owner',
+      senderName: currentUser.name || (language === 'ku' ? 'تۆ' : 'You'),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       status: 'delivered',
       isOutgoing: true,
@@ -1041,12 +1391,16 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
       },
     };
 
+    seenRemoteMsgIdsRef.current.add(forwardedMsg.id);
     setMessagesMap(prev => ({
       ...prev,
       [targetChatId]: [...(prev[targetChatId] || []), forwardedMsg],
     }));
 
     updateChatLastMessage(targetChatId, `[پێشەوەکراو] ${forwardModalMessage.text || 'پەیام'}`.slice(0, 45));
+    if (isRealtimeEnabled && holdingDocId) {
+      upsertKelegramMessage(holdingDocId, forwardedMsg, firebaseUser?.uid).catch(reportSyncError);
+    }
     playTelegramSound('send');
 
     const targetName = targetChat ? (language === 'ku' && targetChat.nameKu ? targetChat.nameKu : targetChat.name) : 'گفتوگۆ';
@@ -1061,17 +1415,17 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
     setForwardModalMessage(null);
   };
 
-  // Create new Group / Channel
+  // Create new Group / Channel & broadcast immediately across holding subsidiaries
   const handleCreateNewChat = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newChatName.trim()) return;
 
-    const newId = `chat-${newChatType}-${Date.now()}`;
+    const newId = `chat-${newChatType}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newChat: KelegramChat = {
       id: newId,
       type: newChatType,
-      name: newChatName,
-      nameKu: newChatName,
+      name: newChatName.trim(),
+      nameKu: newChatName.trim(),
       avatar: newChatType === 'channel' ? '📢' : '👥',
       avatarBg: newChatType === 'channel' ? 'bg-sky-600 text-white' : 'bg-indigo-600 text-white',
       onlineStatus: newChatType === 'channel' ? '1 سەبسکرایبەر (تۆ)' : '١ ئەندام (تۆ)',
@@ -1083,25 +1437,41 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
       username: newChatName.toLowerCase().replace(/\s+/g, '_'),
     };
 
+    const welcomeMsg: KelegramMessage = {
+      id: `msg-welcome-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      chatId: newId,
+      senderId: firebaseUser?.uid || currentUser.id,
+      senderName: currentUser.name,
+      text: language === 'ku'
+        ? `بەخێربێن بۆ ${newChatName.trim()}! پەیام یان ڕاگەیاندن بنێرە.`
+        : `Welcome to ${newChatName.trim()}!`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      status: 'read',
+      isOutgoing: true,
+    };
+
+    seenRemoteMsgIdsRef.current.add(welcomeMsg.id);
     setChats(prev => [newChat, ...prev]);
     setActiveChatId(newId);
     setMessagesMap(prev => ({
       ...prev,
-      [newId]: [
-        {
-          id: `msg-welcome-${Date.now()}`,
-          chatId: newId,
-          senderId: currentUser.id,
-          senderName: currentUser.name,
-          text: language === 'ku'
-            ? `بەخێربێن بۆ ${newChatName}! پەیام یان ڕاگەیاندن بنێرە.`
-            : `Welcome to ${newChatName}!`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          status: 'read',
-          isOutgoing: true,
-        },
-      ],
+      [newId]: [welcomeMsg],
     }));
+
+    if (isRealtimeEnabled && holdingDocId) {
+      upsertKelegramChannel(holdingDocId, newChat, firebaseUser?.uid)
+        .then(() => upsertKelegramMessage(holdingDocId, welcomeMsg, firebaseUser?.uid))
+        .then(() =>
+          realtimeHandleRef.current?.broadcastChannelCreated({
+            channelKey: newId,
+            name: newChat.name,
+            type: newChat.type,
+            createdByUid: firebaseUser?.uid || currentUser.id,
+            createdByName: currentUser.name,
+          })
+        )
+        .catch(reportSyncError);
+    }
 
     setIsNewChatModalOpen(false);
     setNewChatName('');
@@ -1142,6 +1512,49 @@ export const KelegramApp: React.FC<KelegramAppProps> = ({ isCompactMode = false,
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Supabase Realtime Holding Sync Status */}
+          {realtimeStatus === 'live' ? (
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/25 border border-emerald-300/40 text-white text-[11px] font-bold"
+              title={
+                activeTenant?.name
+                  ? `${activeTenant.name} (${onlineMembers.length} online)`
+                  : 'Supabase Realtime Live'
+              }
+            >
+              <Wifi className="w-3.5 h-3.5 text-emerald-200" />
+              <span className="hidden lg:inline">
+                {language === 'ku'
+                  ? `ڕاستەوخۆ (${Math.max(1, onlineMembers.length)})`
+                  : language === 'ar'
+                    ? `مباشر (${Math.max(1, onlineMembers.length)})`
+                    : `Live (${Math.max(1, onlineMembers.length)})`}
+              </span>
+            </div>
+          ) : realtimeStatus === 'connecting' || realtimeStatus === 'reconnecting' ? (
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-400/25 text-white text-[11px] font-bold">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span className="hidden lg:inline">
+                {language === 'ku' ? 'هاوکاتکردن...' : language === 'ar' ? 'مزامنة...' : 'Syncing...'}
+              </span>
+            </div>
+          ) : isSupabaseConfigured ? (
+            <button
+              onClick={() => setIsSupabaseAuthModalOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition cursor-pointer"
+              title={
+                language === 'ku'
+                  ? 'چوونەژوورەوە بۆ Supabase بۆ هاوکاتکردنی هەموو کۆمپانیاکان'
+                  : 'Sign in to Supabase for instant multi-subsidiary sync'
+              }
+            >
+              <WifiOff className="w-3.5 h-3.5 text-amber-200" />
+              <span className="hidden lg:inline">
+                {language === 'ku' ? 'پەیوەندی بکە' : language === 'ar' ? 'اتصال مباشر' : 'Connect Sync'}
+              </span>
+            </button>
+          ) : null}
+
           {/* Create new channel/group */}
           <button
             onClick={() => setIsNewChatModalOpen(true)}
