@@ -18,6 +18,35 @@
       content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
     />
     <link rel="canonical" id="canonical-link" href="https://sas4erp.pages.dev/" />
+    <link rel="alternate" hreflang="en" href="https://sas4erp.pages.dev/?lang=en" />
+    <link rel="alternate" hreflang="ckb" href="https://sas4erp.pages.dev/?lang=ku" />
+    <link rel="alternate" hreflang="ar" href="https://sas4erp.pages.dev/?lang=ar" />
+    <link rel="alternate" hreflang="x-default" href="https://sas4erp.pages.dev/" />
+    <script>
+      (function () {
+        try {
+          var lang = null;
+          var qp = new URLSearchParams(window.location.search).get('lang');
+          if (qp === 'en' || qp === 'ku' || qp === 'ar') lang = qp;
+          if (!lang) {
+            var saved = localStorage.getItem('sas4erp_lang');
+            if (saved === 'en' || saved === 'ku' || saved === 'ar') lang = saved;
+          }
+          if (!lang) {
+            var tags = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || 'en'];
+            for (var i = 0; i < tags.length; i++) {
+              var t = String(tags[i] || '').toLowerCase();
+              if (t === 'ku' || t.indexOf('ku-') === 0 || t === 'ckb' || t.indexOf('ckb-') === 0 || t === 'kmr' || t.indexOf('kmr-') === 0) { lang = 'ku'; break; }
+              if (t === 'ar' || t.indexOf('ar-') === 0) { lang = 'ar'; break; }
+              if (t === 'en' || t.indexOf('en-') === 0) { lang = 'en'; break; }
+            }
+          }
+          if (!lang) lang = 'en';
+          document.documentElement.lang = lang === 'ku' ? 'ckb' : lang;
+          document.documentElement.dir = (lang === 'ku' || lang === 'ar') ? 'rtl' : 'ltr';
+        } catch (e) {}
+      })();
+    </script>
 
     <!-- OpenGraph Social Share Card (Facebook, WhatsApp, Telegram, LinkedIn, Slack) -->
     <meta property="og:type" content="website" />
