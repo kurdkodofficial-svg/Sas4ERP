@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://sas4erp.pages.dev/sitemap.xml

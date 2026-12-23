@@ -3,12 +3,144 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SAS4ERP - Holding Multi-Company ERP</title>
-    <meta name="description" content="Enterprise Multi-Company & Multi-Project Holding ERP with Trilingual Support (English, Kurdish, Arabic), Holding Owner Approvals, Live Gate Scanner Automation, and Video Meetings." />
-    <meta property="og:title" content="SAS4ERP - Holding Multi-Company ERP" />
-    <meta property="og:description" content="Enterprise Multi-Company & Multi-Project Holding ERP with Trilingual Support (English, Kurdish, Arabic), Holding Owner Approvals, Live Gate Scanner Automation, and Video Meetings." />
+    <title>SAS4ERP – Multi-Company Holding ERP Platform</title>
+    <meta
+      name="description"
+      content="Manage multiple companies, projects, finance, procurement, HR, and real-time operations in English, Kurdish, and Arabic with SAS4ERP."
+    />
+    <meta
+      name="keywords"
+      content="holding ERP, multi-company ERP, enterprise resource planning, construction ERP, Iraq ERP, Kurdistan ERP, finance software, warehouse management, procurement approvals, real-time team messaging, سیستەمی ERP, بەڕێوەبردنی کۆمپانیا, نظام ERP للمجموعات القابضة"
+    />
+    <meta name="author" content="SAS4ERP" />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <link rel="canonical" id="canonical-link" href="https://sas4erp.pages.dev/" />
+
+    <!-- OpenGraph Social Share Card (Facebook, WhatsApp, Telegram, LinkedIn, Slack) -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SAS4ERP" />
+    <meta property="og:url" id="og-url-meta" content="https://sas4erp.pages.dev/" />
+    <meta property="og:title" content="SAS4ERP – Multi-Company Holding ERP Platform" />
+    <meta
+      property="og:description"
+      content="Manage multiple companies, projects, finance, procurement, HR, and real-time operations in English, Kurdish, and Arabic with SAS4ERP."
+    />
+    <meta property="og:image" content="./og-image.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="720" />
+    <meta
+      property="og:image:alt"
+      content="SAS4ERP executive multi-company holding ERP dashboard preview"
+    />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="ckb_IQ" />
+    <meta property="og:locale:alternate" content="ar_IQ" />
+
+    <!-- Twitter / X Social Card -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="SAS4ERP – Multi-Company Holding ERP Platform" />
+    <meta
+      name="twitter:description"
+      content="Manage multiple companies, projects, finance, procurement, HR, and real-time operations in English, Kurdish, and Arabic with SAS4ERP."
+    />
+    <meta name="twitter:image" content="./og-image.jpg" />
+    <meta
+      name="twitter:image:alt"
+      content="SAS4ERP executive multi-company holding ERP dashboard preview"
+    />
+
+    <!-- Dynamic Canonical & OpenGraph URL Resolution -->
+    <script>
+      (function () {
+        try {
+          if (window.location && window.location.origin && window.location.protocol.startsWith('http')) {
+            var currentUrl = window.location.origin + window.location.pathname;
+            var canonical = document.getElementById('canonical-link');
+            var ogUrl = document.getElementById('og-url-meta');
+            if (canonical) canonical.setAttribute('href', currentUrl);
+            if (ogUrl) ogUrl.setAttribute('content', currentUrl);
+            var absImg = window.location.origin + '/og-image.jpg';
+            var ogImg = document.querySelector('meta[property="og:image"]');
+            var twImg = document.querySelector('meta[name="twitter:image"]');
+            if (ogImg) ogImg.setAttribute('content', absImg);
+            if (twImg) twImg.setAttribute('content', absImg);
+          }
+        } catch (e) {}
+      })();
+    </script>
+
+    <!-- Schema.org Structured Data (JSON-LD) for Rich Search Snippets -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "SAS4ERP",
+            "applicationCategory": "BusinessApplication",
+            "applicationSubCategory": "Enterprise Resource Planning (ERP)",
+            "operatingSystem": "Web, Windows, macOS, Android, iOS",
+            "inLanguage": ["en", "ckb", "ar"],
+            "description": "Manage multiple companies, projects, finance, procurement, HR, and real-time operations in English, Kurdish, and Arabic with SAS4ERP.",
+            "image": "https://sas4erp.pages.dev/og-image.jpg",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD",
+              "description": "14-day full-access holding trial with isolated database workspace"
+            },
+            "featureList": [
+              "Multi-company holding hierarchy & isolated tenant databases",
+              "Trilingual interface (English, Kurdish Sorani, Arabic) with full RTL support",
+              "Executive approvals, procurement purchase orders, and digital signature studio",
+              "Finance ledgers, intercompany invoicing, warehouse, and gate scanner automation",
+              "HR, foreign worker compliance, camps, HSE safety, and project Gantt tracking",
+              "Real-time subsidiary messaging with channels, presence, and instant broadcasts"
+            ]
+          },
+          {
+            "@type": "Organization",
+            "name": "SAS4ERP",
+            "url": "https://sas4erp.pages.dev/",
+            "logo": "https://sas4erp.pages.dev/icon-512.svg"
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Can SAS4ERP manage multiple subsidiary companies under one holding group?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Each holding company receives its own strictly isolated database workspace managing unlimited subsidiaries, projects, purchase orders, and 16 integrated operational modules."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Which languages does SAS4ERP support?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "SAS4ERP supports English, Kurdish (Sorani), and Arabic with full right-to-left (RTL) layout switching across all dashboards and printable reports."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is holding company data isolated and synced in real time?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Every tenant is protected at the database level with Row Level Security (RLS), and internal subsidiary channels synchronize in real time."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
     <link rel="manifest" href="./manifest.json" />
     <meta name="theme-color" content="#0f172a" />
     <meta name="mobile-web-app-capable" content="yes" />
